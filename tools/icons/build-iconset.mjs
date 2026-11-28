@@ -140,7 +140,6 @@ function qrcXml() {
     }
   }
   const app = SPEC.appicon;
-  lines.push('  <file alias="appicon.png">icons/appicon.png</file>');
   for (const size of app.sizes) {
     lines.push(`  <file alias="appicon_${size}.png">icons/appicon_${size}.png</file>`);
   }
@@ -180,7 +179,6 @@ async function main() {
   const appSvgPath = path.join(SVG_DIR, 'appicon.svg');
   fs.writeFileSync(appSvgPath, makeAppIconSvg(fs.readFileSync(appGlyph, 'utf8'), SPEC.appicon), 'utf8');
   render(appSvgPath, 'appicon', SPEC.appicon.sizes, '#FFFFFF');
-  fs.copyFileSync(path.join(ICON_DIR, 'appicon_256.png'), path.join(ICON_DIR, 'appicon.png'));
   writeIco(
     path.join(ICON_DIR, 'appicon.ico'),
     SPEC.appicon.sizes.map((size) => ({

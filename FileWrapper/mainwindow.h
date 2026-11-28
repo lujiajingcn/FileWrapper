@@ -93,10 +93,6 @@ public:
     void setIconSize(const QSize &size);
     void addAction(QAction *pAction);
     void addSeparator();
-    // 兼容原 QToolBar 调用点；本控件固定为图标模式、不可拖动
-    void setToolButtonStyle(Qt::ToolButtonStyle style);
-    void setMovable(bool bMovable);
-    void setFloatable(bool bFloatable);
 
     QSize sizeHint() const override;
     QSize minimumSizeHint() const override;

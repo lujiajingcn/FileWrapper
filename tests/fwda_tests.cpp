@@ -18,15 +18,13 @@
 
 #include <cstdio>
 
+#include "testbase.h"
+
 namespace {
 
-int g_fail = 0;
-
-void check(bool ok, const char *psName)
-{
-    std::printf("%s %s\n", ok ? "[ OK ]" : "[FAIL]", psName);
-    if (!ok) ++g_fail;
-}
+using FwTestBase::g_fail;
+using FwTestBase::check;
+using FwTestBase::printSummary;
 
 bool writeFile(const QString &path, const QByteArray &data)
 {
@@ -223,6 +221,6 @@ int main(int argc, char **argv)
               "整理后内容正确");
     }
 
-    std::printf("\n%s（%d 项失败）\n", g_fail == 0 ? "全部通过" : "存在失败", g_fail);
+    printSummary();
     return g_fail == 0 ? 0 : 1;
 }

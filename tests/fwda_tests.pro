@@ -18,35 +18,19 @@ CONFIG -= app_bundle
 TARGET = fwda_tests
 
 SRC    = $$PWD/../FileWrapper
-ARGON2 = $$PWD/../third_party/argon2
 
-INCLUDEPATH += $$SRC $$ARGON2/include $$ARGON2/src $$ARGON2/src/blake2
+INCLUDEPATH += $$SRC
+
+# 加密层源码清单（crypto/ + Argon2 + CNG 链接库）统一由 crypto.pri 提供
+include($$SRC/crypto.pri)
 
 SOURCES += fwda_tests.cpp \
     $$SRC/filemanager.cpp \
     $$SRC/filemetadata.cpp \
-    $$SRC/dlgsettings.cpp \
-    $$SRC/crypto/cngcipher.cpp \
-    $$SRC/crypto/argonderive.cpp \
-    $$SRC/crypto/archivecrypto.cpp \
-    $$SRC/crypto/archiveindex.cpp \
-    $$SRC/crypto/keyring.cpp \
-    $$ARGON2/src/argon2.c \
-    $$ARGON2/src/core.c \
-    $$ARGON2/src/encoding.c \
-    $$ARGON2/src/ref.c \
-    $$ARGON2/src/thread.c \
-    $$ARGON2/src/blake2/blake2b.c
+    $$SRC/dlgsettings.cpp
 
 HEADERS += \
     $$SRC/filemanager.h \
     $$SRC/filemetadata.h \
     $$SRC/dlgsettings.h \
-    $$SRC/archiveformat.h \
-    $$SRC/crypto/cngcipher.h \
-    $$SRC/crypto/argonderive.h \
-    $$SRC/crypto/archivecrypto.h \
-    $$SRC/crypto/archiveindex.h \
-    $$SRC/crypto/keyring.h
-
-LIBS += -lbcrypt -lcrypt32
+    $$SRC/archiveformat.h

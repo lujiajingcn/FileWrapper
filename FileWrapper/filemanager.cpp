@@ -30,7 +30,6 @@
 #  include <io.h>          // _get_osfhandle：FlushFileBuffers 需要真实句柄
 #endif
 
-#define MAXBUFFERSIZE (1024 * 1024 * 16)
 static const qint64 kCopyChunk = 1024 * 1024;      // 流式复制缓冲 1 MB
 static const qint64 kCrcChunk  = 1024 * 1024;      // 头部区校验缓冲
 // 进度事件最多每 100 ms 泵一次：文件 I/O 期间仍能刷新进度/响应取消，

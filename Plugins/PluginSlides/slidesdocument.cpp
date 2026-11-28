@@ -12,8 +12,12 @@
 #include <functional>
 #include "xmlguard.h"
 #include "percentdecode.h"
+#include "documenttext.h"
 
 namespace {
+
+using DocText::esc;
+using DocText::fmtNum;
 
 constexpr int    kMaxSlides   = 200;
 constexpr int    kMaxBlocks   = 2000;
@@ -29,31 +33,6 @@ constexpr int    kMaxVisitedNodes = 500000;
 constexpr qint64 kMaxImagePixels       = 40000000LL;            // 40 MP
 constexpr qint64 kMaxImageDecodeBytes  = 160LL * 1024 * 1024;   // 单图解码后约 160 MiB
 constexpr qint64 kMaxImageDecodeNoSize = 32LL * 1024 * 1024;    // 读不到尺寸时只允许小文件解码
-
-QString esc(const QString &s)
-{
-    QString r;
-    r.reserve(s.size() + 16);
-    for (const QChar ch : s)
-    {
-        switch (ch.unicode())
-        {
-        case '&': r += QLatin1String("&amp;"); break;
-        case '<': r += QLatin1String("&lt;");  break;
-        case '>': r += QLatin1String("&gt;");  break;
-        default:  r += ch;                     break;
-        }
-    }
-    return r;
-}
-
-QString fmtNum(double v)
-{
-    QString s = QString::number(v, 'f', 2);
-    while (s.endsWith(QLatin1Char('0'))) s.chop(1);
-    if (s.endsWith(QLatin1Char('.'))) s.chop(1);
-    return s;
-}
 
 // 相对路径归一化："ppt/slides/" + "../media/image1.png" -> "ppt/media/image1.png"
 QString joinPath(const QString &baseDir, const QString &rel)

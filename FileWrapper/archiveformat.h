@@ -390,14 +390,6 @@ inline bool checkedAdd64(qint64 a, qint64 b, qint64 *pOut)
     return true;
 }
 
-inline bool checkedAddU64(quint64 a, quint64 b, quint64 *pOut)
-{
-    if (pOut == nullptr) return false;
-    if (a > (std::numeric_limits<quint64>::max)() - b) return false;
-    *pOut = a + b;
-    return true;
-}
-
 // 能否安全地从 quint64 长度转换成 qsizetype（内存块/QByteArray 尺寸）。
 inline bool fitsInQsizetype(quint64 v)
 {
