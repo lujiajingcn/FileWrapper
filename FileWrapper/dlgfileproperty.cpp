@@ -22,7 +22,8 @@ namespace {
 QString archiveFormatText(quint32 nVersion)
 {
     if (nVersion == FwArc::CURRENT_VERSION)
-        return QCoreApplication::translate("DlgFileProperty", "FWDA v4");
+        // 版本号取自归档头，不硬编码：格式升级时只改 CURRENT_VERSION，显示自动跟随。
+        return QCoreApplication::translate("DlgFileProperty", "FWDA v%1").arg(nVersion);
     return QCoreApplication::translate("DlgFileProperty", "未知");
 }
 
