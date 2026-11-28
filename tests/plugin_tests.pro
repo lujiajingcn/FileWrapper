@@ -12,7 +12,7 @@
 #     mingw32-make -j4
 # ============================================================================
 
-QT += core gui widgets
+QT += core gui widgets multimedia
 TEMPLATE = app
 CONFIG += c++17 console
 TARGET = plugin_tests

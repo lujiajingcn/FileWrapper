@@ -1252,17 +1252,26 @@ bool MainWindow::startAudioOutput(const QAudioFormat &fmt, AVStream *astream,
     psDetail->clear();
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-    // 先查设备再建 QAudioSink：没有默认设备时构造出来也只会给一个
-    // OpenError(1)，而"这台机器没有输出设备"和"设备打不开"该怎么处理完全不同。
-    const QAudioDevice dev = QMediaDevices::defaultAudioOutput();
+    // 不能拿 QMediaDevices 的查询结果当"没有设备"的判据：
+    //   1) defaultAudioOutput() 可能为空，但 audioOutputs() 里明明有可用设备
+    //      （系统默认端点未设置/被拔出、后端初始化时序等）；
+    //   2) isFormatSupported() 也不可靠：Qt 6.8 的 Windows 后端对 44100Hz/2ch/Int16
+    //      返回 false，而同一格式的 QAudioSink::start() 实测能正常出声。
+    // 这里只在"枚举结果也为空"时才报"没有设备"，格式是否可用交给 start() 判定。
+    QList<QAudioDevice> outs = QMediaDevices::audioOutputs();
+    QAudioDevice dev = QMediaDevices::defaultAudioOutput();
+    if (dev.isNull())
+    {
+        for (const QAudioDevice &cand : outs)
+        {
+            if (!cand.isNull()) { dev = cand; break; }
+        }
+        if (!dev.isNull())
+            qWarning() << "[Audio] 默认输出设备为空，回退到:" << dev.description();
+    }
     if (dev.isNull())
     {
         diagnoseAudioFailure(fmt, kAudioNoDevice, astream, psShort, psDetail);
-        return false;
-    }
-    if (!dev.isFormatSupported(fmt))
-    {
-        diagnoseAudioFailure(fmt, kAudioFormatUnsupported, astream, psShort, psDetail);
         return false;
     }
     audioOutput = new AudioOutputDevice(dev, fmt);
@@ -1293,14 +1302,17 @@ void MainWindow::diagnoseAudioFailure(const QAudioFormat &fmt, int nErr, AVStrea
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
     const QList<QAudioDevice> outs = QMediaDevices::audioOutputs();
-    const QAudioDevice def = QMediaDevices::defaultAudioOutput();
+    QAudioDevice def = QMediaDevices::defaultAudioOutput();
+    if (def.isNull() && !outs.isEmpty())
+        def = outs.first();   // 与 startAudioOutput() 的回退口径一致，提示别写"未知设备"
 
     if (nErr == kAudioNoDevice)
     {
         sReason = tr("系统中没有可用的音频输出设备");
         details << tr("文件本身能正常解析（%1），问题出在系统的声音输出上。").arg(sFileInfo)
                 << tr("请连接耳机/扬声器，或在「Windows 设置 → 系统 → 声音」里启用一个输出设备，然后重新打开此文件。")
-                << tr("技术详情：系统报告 %1 个音频输出设备，默认输出设备为空；QAudioSink 未启动（QAudio::OpenError）。")
+                << tr("技术详情：QMediaDevices 枚举到 %1 个音频输出设备，默认设备为空；"
+                      "若系统里确有设备，请检查 Qt 多媒体后端插件（multimedia/windowsmediaplugin.dll）是否随程序部署。")
                         .arg(outs.size());
     }
     else if (nErr == kAudioFormatUnsupported)
