@@ -67,8 +67,6 @@ private:
     QString fb2ToHtml(const QDomNode &node, int nDepth = 0);
 
     // 轻量 XML 解析辅助（避免命名空间带来的 QDomDocument 复杂性）
-    QList<QMap<QString, QString>> findTags(const QString &xml, const QString &tag) const;
-    QString findTagAttr(const QString &xml, const QString &tag, const QString &name) const;
     QString textOfTag(const QString &xml, const QString &tag) const;
     QString fallbackTitle() const;
 

@@ -340,19 +340,6 @@ void FwActionBar::addSeparator()
     updateGeometry();
 }
 
-// 兼容原 QToolBar 调用点：本控件固定图标模式、不可拖动
-void FwActionBar::setToolButtonStyle(Qt::ToolButtonStyle)
-{
-}
-
-void FwActionBar::setMovable(bool)
-{
-}
-
-void FwActionBar::setFloatable(bool)
-{
-}
-
 int FwActionBar::preferredHeightForWidth(int nWidth) const
 {
     return m_pLayout != nullptr ? m_pLayout->heightForWidth(nWidth) : 38;
@@ -1271,8 +1258,6 @@ bool MainWindow::resolvePlugin(const FILEINFO &info, const RouteDecision &route,
     {
         // 插件不可用：给出可读原因 + 部署自检结果，并支持「重试加载 / 以文本查看」。
         // 以前这里只有一行 qDebug，用户双击文件后没有任何反应（2026-11-17 修复）。
-        qDebug() << "获取插件接口失败:" << sPluginPath;
-
         bool bUseBuiltinText = false;
         pTemplate = promptPluginUnavailable(sPluginPath, info.sFileName, &bUseBuiltinText);
         if (bUseBuiltinText)

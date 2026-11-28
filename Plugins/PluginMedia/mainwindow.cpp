@@ -850,14 +850,6 @@ MainWindow::MainWindow(QWidget *parent)
     m_videoThread->start();
 }
 
-// 诊断用：解码线程当前实际使用的视频输出尺寸
-QSize MainWindow::decodedOutputSize() const
-{
-    if (!m_videoWorker)
-        return QSize();
-    return QSize(m_videoWorker->currentOutW(), m_videoWorker->currentOutH());
-}
-
 void MainWindow::timeCallback(void)
 {
     // 1. 优先处理 seek
@@ -1366,7 +1358,6 @@ bool MainWindow::stopPlaybackAndWait()
         }
     }
     clearFFmpegResources(true);
-    qDebug() << "[Stop] stopPlaybackAndWait";
     return true;
 }
 
@@ -1569,7 +1560,6 @@ void MainWindow::on_progressSlider_sliderReleased(void)
     m_bUserDragging = false;
     m_bSeekPending = true;
     m_nTargetMs = ui->progressSlider->value();
-    qDebug() << "[Seek] sliderReleased, target=" << m_nTargetMs << "ms";
 
     // 重新启动定时器以执行 seek 并继续播放
     timer->start(20);
@@ -1604,7 +1594,6 @@ void MainWindow::on_playPauseBtn_clicked(void)
         QMetaObject::invokeMethod(m_videoWorker, "setPaused", Qt::DirectConnection, Q_ARG(bool, true));
         if (timer->isActive()) timer->stop();
         if (audioOutput) audioOutput->suspend();
-        qDebug() << "[Play/Pause] Paused";
     }
     else
     {
@@ -1613,7 +1602,6 @@ void MainWindow::on_playPauseBtn_clicked(void)
         QMetaObject::invokeMethod(m_videoWorker, "setPaused", Qt::DirectConnection, Q_ARG(bool, false));
         if (!timer->isActive()) timer->start(20);
         ensureAudioStarted();   // 若曾被 Stop 过，此时音频流已失效，需要重新 start()
-        qDebug() << "[Play/Pause] Playing";
     }
 }
 
@@ -1701,7 +1689,6 @@ void MainWindow::on_stopBtn_clicked(void)
         qWarning() << "[Stop] worker 未在 2s 内退出，保留上下文等待其退出";
     }
 
-    qDebug() << "[Stop] Stopped";
 }
 
 // ====== 音量控制 ======
@@ -1712,7 +1699,6 @@ void MainWindow::on_volumeSlider_valueChanged(int value)
     {
         audioOutput->setVolume(value / 100.0f);
     }
-    qDebug() << "[Volume]" << value;
 }
 
 // ====== 执行 seek ======
@@ -1769,7 +1755,6 @@ void MainWindow::doSeek(qint64 ms)
     // stream_index = -1 时，av_seek_frame 期望时间戳单位为 AV_TIME_BASE (微秒)；
     // UI 是相对时间轴，容器 PTS 起点非 0 时要补上起始偏移。
     int64_t target_ts_us = (ms + m_nStartMs) * 1000;
-    qDebug() << "[Seek] doSeek to" << ms << "ms (ts=" << target_ts_us << "us)";
 
     // 优先回退到关键帧避免花屏；不支持的容器依次降级，尽量保证跳转可用
     int seek_ret = av_seek_frame(pFormatCtx, -1, target_ts_us, AVSEEK_FLAG_BACKWARD);
@@ -1848,7 +1833,6 @@ void MainWindow::doSeek(qint64 ms)
     // 让解码线程进入快进：目标前的包照常解码但不显示，快速追上选中位置。
     // 直接调用即可：setSeekTarget 只做一次原子写，无需经元对象字符串调用
     // （qint64 的元类型名在 Qt5/Qt6 间并不一致，字符串调用可能静默失败）。
-    qDebug() << "[Seek] fast-forward target(abs ms) =" << (ms + m_nStartMs);
     m_videoWorker->setSeekTarget(ms + m_nStartMs);
 
     updatePlayPauseIcon();
@@ -2206,14 +2190,12 @@ int MainWindow::showVideo(char *szFileData, qint64 nFileLen)
     // 与失败页共用 probeDurationMs()，避免两处算法漂移。
     m_nDurationMs = probeDurationMs(pFormatCtx, vstream, astream);
     if (m_nDurationMs <= 0) m_nDurationMs = 60000;
-    qDebug() << "[ShowVideo] 总时长(ms) = " << m_nDurationMs;
 
     // 部分容器（MPEG-TS / MP3）的 PTS 起点非 0：进度显示要减去该偏移，
     // seek 目标要加上该偏移，才能与 UI 的相对时间轴对齐。
     m_nStartMs = 0;
     if (pFormatCtx->start_time != AV_NOPTS_VALUE && pFormatCtx->start_time > 0)
         m_nStartMs = pFormatCtx->start_time / 1000;
-    qDebug() << "[ShowVideo] 起始偏移(ms) = " << m_nStartMs;
 
     m_nCurrentMs = 0;
     m_nSeekTargetMs = 0;

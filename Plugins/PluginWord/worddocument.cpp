@@ -10,6 +10,7 @@
 #include <QStringList>
 #include <QtGlobal>
 #include "percentdecode.h"
+#include "documenttext.h"
 
 // ============================================================================
 // 实现说明
@@ -28,6 +29,12 @@
 // ============================================================================
 
 namespace {
+
+using DocText::esc;
+using DocText::escAttr;
+using DocText::fmtNum;
+using DocText::sanitizeFontFamily;
+using DocText::kPtToPx;
 
 // ---- 限制（防御畸形 / 恶意文件）----
 constexpr int    kMaxBlockCount   = 100000;          // 段落 + 表格总量上限
@@ -56,39 +63,9 @@ constexpr qint64 kMaxHtmlChars    = 2000000LL;
 constexpr double kListIndentPt    = 18.0;             // 列表每级缩进（pt）
 constexpr double kTwipsPerPt      = 20.0;
 constexpr double kEmuPerPx        = 9525.0;
-// Qt 6.9.3 的富文本导入器只认 px 的 margin-* / text-indent：
-// 「margin-left:18pt」会被**静默忽略**（实测 leftMargin=0），换成 24px 才生效。
-// 因此这些属性统一按 px 输出（1pt = 96/72 px）。
-constexpr double kPtToPx = 96.0 / 72.0;
 
 // ---- 文本 / 属性辅助 ----
-
-// HTML 文本转义
-QString esc(const QString &s)
-{
-    QString r;
-    r.reserve(s.size() + 16);
-    for (const QChar ch : s)
-    {
-        switch (ch.unicode())
-        {
-        case '&':  r += QLatin1String("&amp;");  break;
-        case '<':  r += QLatin1String("&lt;");   break;
-        case '>':  r += QLatin1String("&gt;");   break;
-        default:   r += ch;                      break;
-        }
-    }
-    return r;
-}
-
-// HTML 属性值转义（额外的引号）
-QString escAttr(const QString &s)
-{
-    QString r = esc(s);
-    r.replace(QLatin1Char('"'), QLatin1String("&quot;"));
-    r.replace(QLatin1Char('\''), QLatin1String("&#39;"));
-    return r;
-}
+// esc / escAttr / fmtNum / sanitizeFontFamily / kPtToPx 见 DocText（common/documenttext.h）
 
 // Word 用 "FF0000" 表示颜色；"auto" / 空 / 非法值一律视为未指定
 QString cssColor(const QString &v)
@@ -160,15 +137,6 @@ double parseLengthPx(const QString &v)
     return qIsFinite(px) ? px : 0.0;
 }
 
-// 数字 -> 去掉多余小数位的字符串（用于 CSS）
-QString fmtNum(double v)
-{
-    QString s = QString::number(v, 'f', 2);
-    while (s.endsWith(QLatin1Char('0'))) s.chop(1);
-    if (s.endsWith(QLatin1Char('.')))     s.chop(1);
-    return s;
-}
-
 QDomElement firstChild(const QDomElement &el, const QString &tag)
 {
     return el.isNull() ? QDomElement() : el.firstChildElement(tag);
@@ -202,20 +170,6 @@ bool toggleValue(const QDomElement &e)
     const QString v = e.attribute(QStringLiteral("w:val")).trimmed().toLower();
     return !(v == QLatin1String("0") || v == QLatin1String("false")
              || v == QLatin1String("off") || v == QLatin1String("none"));
-}
-
-// 字体名只保留安全字符，避免内容里的怪字符破坏 style 属性
-QString sanitizeFontFamily(const QString &f)
-{
-    QString r;
-    const QString t = f.trimmed();
-    for (const QChar ch : t)
-    {
-        if (ch.isLetterOrNumber() || ch == QLatin1Char(' ') || ch == QLatin1Char('-')
-            || ch == QLatin1Char('_') || ch.isMark() || ch.unicode() > 0x2000)
-            r += ch;
-    }
-    return r.trimmed();
 }
 
 // 图片显示尺寸只接受有限正数：NaN / inf（"1e999"）/ 负数一律按未指定处理，

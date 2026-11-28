@@ -209,7 +209,7 @@ static QImage decodeImageWithBudget(const QByteArray &data, qint64 &decodedBytes
 }
 
 // 轻量 XML 标签扫描（带数量上限）：
-// OPF 里的 item/itemref 数量完全由文件内容决定，若先 findTags() 全量物化再截断，
+// OPF 里的 item/itemref 数量完全由文件内容决定，若先全量物化再截断，
 // 一个 64 MiB 的 OPF 仍可塞入数百万个标签把 QList<QMap> 撑爆。这里在正则迭代阶段
 // 就按 maxTags 停住，并通过 limitReached 告知调用方已截断。
 static QList<QMap<QString, QString>> findTagsLimited(const QString &xml, const QString &tag,
@@ -564,7 +564,7 @@ bool MainWindow::loadEpub(const QByteArray &data)
 
     // manifest 与 spine 的标签数量都由 OPF 内容控制：
     // - 4096 与 ZIP 条目上限对齐，正常电子书的 manifest 远小于此；
-    // - 解析时就传入上限，避免 findTags() 先物化数百万个 QMap 再截断。
+    // - 解析时就传入上限，避免先物化数百万个 QMap 再截断。
     constexpr int    kMaxChapters     = 4096;
     constexpr qint64 kMaxChapterBytes = 256LL * 1024 * 1024;   // 256 MiB
 
@@ -966,21 +966,6 @@ void MainWindow::on_actionPrevChapter_triggered()
 void MainWindow::on_actionNextChapter_triggered()
 {
     if (m_curChapter < m_chapterHtml.size() - 1) loadChapter(m_curChapter + 1);
-}
-
-// ---------- 轻量 XML 辅助 ----------
-QList<QMap<QString, QString>> MainWindow::findTags(const QString &xml, const QString &tag) const
-{
-    // 通用辅助函数保持全量语义；需要防 DoS 的 OPF 解析路径改用 findTagsLimited()。
-    return findTagsLimited(xml, tag, std::numeric_limits<int>::max(), nullptr);
-}
-
-QString MainWindow::findTagAttr(const QString &xml, const QString &tag, const QString &name) const
-{
-    QList<QMap<QString, QString>> tags = findTags(xml, tag);
-    for (const QMap<QString, QString> &m : tags)
-        if (m.contains(name)) return m.value(name);
-    return QString();
 }
 
 QString MainWindow::textOfTag(const QString &xml, const QString &tag) const

@@ -9,8 +9,12 @@
 #include <limits>
 #include "xmlguard.h"
 #include "percentdecode.h"
+#include "documenttext.h"
 
 namespace {
+
+using DocText::esc;
+using DocText::fmtNum;
 
 // 体量上限：只读预览，不需要渲染整张百万行表
 constexpr int kMaxSheets  = 20;
@@ -91,31 +95,6 @@ qint64 readRepeat(const QString &value)
     const qint64 n = value.trimmed().toLongLong(&ok);
     if (!ok || n < 1) return 1;
     return n;
-}
-
-QString esc(const QString &s)
-{
-    QString r;
-    r.reserve(s.size() + 16);
-    for (const QChar ch : s)
-    {
-        switch (ch.unicode())
-        {
-        case '&': r += QLatin1String("&amp;"); break;
-        case '<': r += QLatin1String("&lt;");  break;
-        case '>': r += QLatin1String("&gt;");  break;
-        default:  r += ch;                     break;
-        }
-    }
-    return r;
-}
-
-QString fmtNum(double v)
-{
-    QString s = QString::number(v, 'f', 2);
-    while (s.endsWith(QLatin1Char('0'))) s.chop(1);
-    if (s.endsWith(QLatin1Char('.'))) s.chop(1);
-    return s;
 }
 
 // "A1" / "AB12" -> (col, row)（0 基）

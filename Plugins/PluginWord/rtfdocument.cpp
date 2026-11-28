@@ -8,7 +8,15 @@
 
 #include <cctype>
 
+#include "documenttext.h"
+
 namespace {
+
+using DocText::esc;
+using DocText::escAttr;
+using DocText::fmtNum;
+using DocText::sanitizeFontFamily;
+using DocText::kPtToPx;
 
 // 体量上限（防御畸形/超大文件把 UI 卡死）
 constexpr int kMaxParagraphs = 50000;
@@ -17,56 +25,7 @@ constexpr int kMaxChars      = 20000000;   // 2000 万字符
 // 避免 param*10 触发有符号整数溢出（UB）（P-12）
 constexpr int kMaxControlParam = 1000000000;   // 1e9
 
-// Qt 富文本的 margin-* / text-indent 只认 px（详见 worddocument.cpp 的说明）
-constexpr double kPtToPx = 96.0 / 72.0;
-
-QString esc(const QString &s)
-{
-    QString r;
-    r.reserve(s.size() + 16);
-    for (const QChar ch : s)
-    {
-        switch (ch.unicode())
-        {
-        case '&': r += QLatin1String("&amp;"); break;
-        case '<': r += QLatin1String("&lt;");  break;
-        case '>': r += QLatin1String("&gt;");  break;
-        default:  r += ch;                     break;
-        }
-    }
-    return r;
-}
-
-// HTML 属性值转义：字体名等来自文件的字符串要拼进 style="..."，引号必须转义（P-08）
-QString escAttr(const QString &s)
-{
-    QString r = esc(s);
-    r.replace(QLatin1Char('"'), QLatin1String("&quot;"));
-    r.replace(QLatin1Char('\''), QLatin1String("&#39;"));
-    return r;
-}
-
-QString fmtNum(double v)
-{
-    QString s = QString::number(v, 'f', 2);
-    while (s.endsWith(QLatin1Char('0'))) s.chop(1);
-    if (s.endsWith(QLatin1Char('.'))) s.chop(1);
-    return s;
-}
-
-// 字体名只保留安全字符，避免内容里的怪字符破坏 style 属性（与 worddocument.cpp 同口径）
-QString sanitizeFontFamily(const QString &f)
-{
-    QString r;
-    const QString t = f.trimmed();
-    for (const QChar ch : t)
-    {
-        if (ch.isLetterOrNumber() || ch == QLatin1Char(' ') || ch == QLatin1Char('-')
-            || ch == QLatin1Char('_') || ch.isMark() || ch.unicode() > 0x2000)
-            r += ch;
-    }
-    return r.trimmed();
-}
+// esc / escAttr / fmtNum / sanitizeFontFamily / kPtToPx 见 DocText（common/documenttext.h）
 
 // 这些控制字标记的分组是"不显示的内容"，解析时整组跳过
 bool isSkippedDestination(const QString &w)
@@ -271,14 +230,9 @@ bool RtfDocument::open(const QByteArray &data, QString *error)
     parse();
 
     flushRun();
-    if (m_para.runs.isEmpty() && !m_paras.isEmpty())
-    {
-        // 末尾没有 \par 的收尾段落：只在有内容时补上
-    }
-    else if (!m_para.runs.isEmpty())
-    {
+    // 末尾没有 \par 的收尾段落：只在有内容时补上
+    if (!m_para.runs.isEmpty())
         flushParagraph();
-    }
 
     m_ok = true;
     return true;

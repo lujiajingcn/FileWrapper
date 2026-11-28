@@ -59,7 +59,6 @@ public:
     // P0-3：宿主存在「停播未确认」的插件实例时，禁止卸载/重载 DLL。
     // 进程退出阶段由 MainWindow 调用 false，PluginManager 析构会跳过 unload。
     void setUnloadEnabled(bool bEnabled);
-    bool isUnloadEnabled() const { return m_bUnloadEnabled; }
 
     void loadAllPlugins();
 

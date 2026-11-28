@@ -209,10 +209,6 @@ public:
     // 当前是否为纯音频播放（无视频流）
     bool isAudioOnly() const { return m_bAudioOnly; }
 
-    // 诊断用：解码线程当前**实际**使用的视频输出尺寸。
-    // 窗口缩放后它应随画面区尺寸一起变化（证明不是只在界面侧拉伸旧帧）。
-    QSize decodedOutputSize() const;
-
     // 由 PluginMedia::stopPlayback() 调用：彻底停止后台播放（停解码线程 + 停音频输出 + 释放 FFmpeg 上下文）。
     // 用于主程序切换文件时，确保被隐藏的旧视频 widget 不再在后台发声/解码。
     void stopPlayback();
