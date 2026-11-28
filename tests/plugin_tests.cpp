@@ -2471,7 +2471,7 @@ static void verifyMergeDialog()
                       && sText.contains(QStringLiteral("访问时间：2025/1/27"))
                       && sText.contains(QStringLiteral("属性：RA"))
                       && sText.contains(QStringLiteral("所属归档：E:/testfiles_copy/1.fwda"))
-                      && sText.contains(QStringLiteral("归档格式：FWDA v4"))
+                      && sText.contains(QStringLiteral("归档格式：FWDA v%1").arg(FwArc::CURRENT_VERSION))
                       && sText.contains(QStringLiteral("归档内路径：E:/testfiles_copy/report.docx"))
                       && sText.contains(QStringLiteral("内容校验：CRC32 0xDEADBEEF"))
                       && sText.contains(QStringLiteral("状态：已保存在归档中"))
@@ -2487,7 +2487,7 @@ static void verifyMergeDialog()
         tagged.listTags = QStringList{ QStringLiteral("合同"), QStringLiteral("重要") };
         const QString sTagged = DlgFileProperty::formatInfoText(tagged);
         bPropTextOk = bPropTextOk
-                      && sTagged.contains(QStringLiteral("归档格式：FWDA v4"))
+                      && sTagged.contains(QStringLiteral("归档格式：FWDA v%1").arg(FwArc::CURRENT_VERSION))
                       && sTagged.contains(QStringLiteral("标记：合同、重要"));
 
         DlgFileProperty::Data pending = d;
@@ -3122,8 +3122,8 @@ static void verifyArchiveMetadata(const QString &work, const QString &scratchDir
     const bool bInspect = FileManager::inspectArchive(sArc, meta, sErr);
     report(bMergeDone && bMergeOk && bInspect
                && meta.version == FwArc::CURRENT_VERSION && meta.entries.size() == 2,
-           QStringLiteral("P1b: merge writes FWDA v4 (%1 entries, err=%2)")
-               .arg(bInspect ? meta.entries.size() : -1).arg(sErr));
+           QStringLiteral("P1b: merge writes FWDA v%1 (%2 entries, err=%3)")
+               .arg(FwArc::CURRENT_VERSION).arg(bInspect ? meta.entries.size() : -1).arg(sErr));
 
     auto entryIndexBySuffix = [&meta](const QString &sSuffix) {
         for (int i = 0; i < meta.entries.size(); ++i)
@@ -3326,8 +3326,8 @@ static void verifyArchiveMetadata(const QString &work, const QString &scratchDir
 }
 
 // ---------------------------------------------------------------------------
-// Q: FWDA v4 条目标记
-//   合并写出 v4；标记可归一化/去重/拒绝非法输入；保存后重新加载仍在；
+// Q: FWDA 当前版本条目标记
+//   合并写出当前版本；标记可归一化/去重/拒绝非法输入；保存后重新加载仍在；
 //   展开归档再合并时标记跟随；文件列表有「标记」列且筛选框能按标记命中；
 //   属性文本显示标记，标记对话框能合并已有勾选与新增输入。
 // ---------------------------------------------------------------------------
@@ -3377,7 +3377,8 @@ static void verifyArchiveTags(const QString &work, const QString &scratchDir)
     const bool bInspect = FileManager::inspectArchive(sArc, meta, sErr);
     report(bMergeDone && bMergeOk && bInspect
                && meta.version == FwArc::CURRENT_VERSION && meta.entries.size() == 3,
-           QStringLiteral("Q2: merge writes FWDA v4 (v=%1, n=%2, err=%3)")
+           QStringLiteral("Q2: merge writes FWDA v%1 (v=%2, n=%3, err=%4)")
+               .arg(FwArc::CURRENT_VERSION)
                .arg(bInspect ? int(meta.version) : -1)
                .arg(bInspect ? meta.entries.size() : -1)
                .arg(sErr));
