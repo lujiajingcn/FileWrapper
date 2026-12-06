@@ -22,6 +22,9 @@ CONFIG += c++11
 #   libmobi 用独立 Makefile 预编译为静态库，这里只负责链接，避免 qmake 把
 #   miniz.c 误判为头文件依赖而丢弃导致链接失败。
 # - 许可证：LGPL v3（静态链接保留署名与源码获取说明即可）。
+#
+# 平台差异：Makefile.mingw 开头是 `SHELL := cmd.exe`，在 Linux/macOS 上会让整份
+# Makefile 失效，因此 unix 走 Makefile.unix（mkdir -p + -fPIC）。
 # -------------------------------------------------
 LIBMOBI_DIR = $$PWD/thirdparty/libmobi
 INCLUDEPATH += $$LIBMOBI_DIR/src
@@ -35,10 +38,16 @@ CONFIG(debug, debug|release) {
 }
 LIBS        += -L$$LIBMOBI_LIB -lmobi
 
-# 链接 PluginBook.dll 前，先用独立 Makefile 构建 libmobi.a
+win32 {
+    LIBMOBI_MAKEFILE = Makefile.mingw
+} else {
+    LIBMOBI_MAKEFILE = Makefile.unix
+}
+
+# 链接 PluginBook 前，先用独立 Makefile 构建 libmobi.a
 libmobi.target    = $$LIBMOBI_LIB/libmobi.a
-libmobi.commands  = $(MAKE) -C \"$$shell_path($$LIBMOBI_DIR)\" -f Makefile.mingw OBJDIR=\"$$shell_path($$LIBMOBI_OBJ)\" LIBDIR=\"$$shell_path($$LIBMOBI_LIB)\"
-libmobi.depends   = $$files($$LIBMOBI_DIR/src/*.c) $$files($$LIBMOBI_DIR/src/*.h) $$LIBMOBI_DIR/Makefile.mingw
+libmobi.commands  = $(MAKE) -C \"$$shell_path($$LIBMOBI_DIR)\" -f $$LIBMOBI_MAKEFILE OBJDIR=\"$$shell_path($$LIBMOBI_OBJ)\" LIBDIR=\"$$shell_path($$LIBMOBI_LIB)\"
+libmobi.depends   = $$files($$LIBMOBI_DIR/src/*.c) $$files($$LIBMOBI_DIR/src/*.h) $$LIBMOBI_DIR/$$LIBMOBI_MAKEFILE
 PRE_TARGETDEPS   += $$LIBMOBI_LIB/libmobi.a
 QMAKE_EXTRA_TARGETS += libmobi
 

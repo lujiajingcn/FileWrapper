@@ -1,0 +1,20 @@
+# 行尾归一化（2026-12-06 引入，跨平台改造配套）
+#
+# 背景：本机 core.autocrlf=true，仓库里又新增了必须以 LF 落盘的脚本
+# （deploy-deps.sh、libmobi/Makefile.unix）。若检出成 CRLF，Linux 上会报
+#   /bin/sh^M: bad interpreter: No such file or directory
+# Makefile 里的规则行尾带 \r 也会让 make 把目标名解析成 "target\r" 而报
+#   *** No rule to make target
+# 这里对脚本与 Makefile 强制 LF，其余文件保持 Git 默认行为。
+#
+# 注意：只对下面列出的模式生效，不使用 text=auto —— 那会把整个仓库的行尾
+# 重新归一化，一次提交里混入大量无关改动。
+
+*.sh    text eol=lf
+*.yml   text eol=lf
+*.yaml  text eol=lf
+
+# libmobi 的 unix 版 Makefile 必须 LF。
+# Makefile.mingw 刻意不加：它由 Windows 上的 mingw32-make + cmd.exe 消费，
+# CRLF 本来就能正常工作，锁 eol 只会改变既有文件的检出行为，没有收益。
+Plugins/PluginBook/thirdparty/libmobi/Makefile.unix text eol=lf

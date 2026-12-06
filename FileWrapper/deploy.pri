@@ -7,10 +7,12 @@
 # 就变成「插件加载失败且程序毫无提示」。
 #
 # 现在：依赖清单一律写在 deploy/plugin-deps.manifest（唯一来源），主程序链接完成后
-# 由 deploy/deploy-deps.ps1 统一复制到程序目录，并写出 plugin-deploy-manifest.txt
-# 供程序运行时自检（见 FileWrapper/plugindiag.cpp）。
+# 由 deploy/deploy-deps.ps1（Windows）或 deploy/deploy-deps.sh（Linux/macOS）
+# 统一复制到程序目录，并写出 plugin-deploy-manifest.txt 供程序运行时自检
+# （见 FileWrapper/plugindiag.cpp）。
 #
 # 新增插件依赖：只改 manifest，不要再到各插件 .pro 里写 QMAKE_POST_LINK。
+# 清单第 5 列可写 win32 / unix 限定平台；省略表示全平台。
 # ============================================================================
 
 win32 {
@@ -38,16 +40,37 @@ win32 {
         -RepoRoot \"$$shell_path($$PWD/..)\"
 
     DEPLOY_CMD = powershell -NoProfile -ExecutionPolicy Bypass -File \"$$DEPLOY_SCRIPT\" $$DEPLOY_PS_ARGS
+} else {
+    # Unix：Qt 装到哪由发行版决定，QT_INSTALL_BINS/PLUGINS 仍然可用，
+    # 但 FFmpeg 走 pkg-config 链系统库（见 PluginMedia.pro），不需要复制任何文件，
+    # 因此这里不传 --ffmpeg-bin。
+    CONFIG(debug, debug|release) {
+        DEPLOY_APP_DIR = $$OUT_PWD/debug
+    } else {
+        DEPLOY_APP_DIR = $$OUT_PWD/release
+    }
 
-    # 主程序链接完成后自动部署（与原 ffmpeg 复制的时机一致）。
-    # manifest/脚本也是构建输入：只改清单时 make 必须重链接并重新部署，
-    # 否则运行时清单会停留在旧版本。
-    PRE_TARGETDEPS += $$DEPLOY_MANIFEST $$DEPLOY_SCRIPT
-    QMAKE_POST_LINK = $$DEPLOY_CMD
+    DEPLOY_SCRIPT   = $$PWD/deploy/deploy-deps.sh
+    DEPLOY_MANIFEST = $$PWD/deploy/plugin-deps.manifest
 
-    # 也可以单独执行：mingw32-make deploydeps
-    deploydeps.target   = deploydeps
-    deploydeps.commands = $$DEPLOY_CMD
-    deploydeps.depends  += $$DEPLOY_MANIFEST $$DEPLOY_SCRIPT
-    QMAKE_EXTRA_TARGETS += deploydeps
+    DEPLOY_SH_ARGS = \
+        --manifest \"$$DEPLOY_MANIFEST\" \
+        --target-dir \"$$DEPLOY_APP_DIR\" \
+        --qt-bin \"$$[QT_INSTALL_BINS]\" \
+        --qt-plugins \"$$[QT_INSTALL_PLUGINS]\" \
+        --repo-root \"$$PWD/..\"
+
+    DEPLOY_CMD = bash \"$$DEPLOY_SCRIPT\" $$DEPLOY_SH_ARGS
 }
+
+# 主程序链接完成后自动部署（与原 ffmpeg 复制的时机一致）。
+# manifest/脚本也是构建输入：只改清单时 make 必须重链接并重新部署，
+# 否则运行时清单会停留在旧版本。
+PRE_TARGETDEPS += $$DEPLOY_MANIFEST $$DEPLOY_SCRIPT
+QMAKE_POST_LINK = $$DEPLOY_CMD
+
+# 也可以单独执行：mingw32-make deploydeps
+deploydeps.target   = deploydeps
+deploydeps.commands = $$DEPLOY_CMD
+deploydeps.depends  += $$DEPLOY_MANIFEST $$DEPLOY_SCRIPT
+QMAKE_EXTRA_TARGETS += deploydeps

@@ -9,51 +9,70 @@
 // 因为 PATH 里有 Qt bin 所以看不出问题，脱离 IDE 换台机器就会「插件加载失败」，
 // 程序又不给任何提示（双击文件毫无反应）。
 //
-// 现在：新增/调整插件依赖只改这个文件，构建末尾由 deploy/deploy-deps.ps1 统一复制，
-// 并写出一份「运行时清单」plugin-deploy-manifest.txt 到程序目录，
-// 供程序自检（Plugins 诊断）使用。
+// 现在：新增/调整插件依赖只改这个文件，构建末尾由 deploy/deploy-deps.ps1（Windows）
+// 或 deploy/deploy-deps.sh（Linux/macOS）统一复制，并写出一份「运行时清单」
+// plugin-deploy-manifest.txt 到程序目录，供程序自检（Plugins 诊断）使用。
 //
-// 格式（UTF-8）：kind|源|目标相对路径|说明
+// 格式（UTF-8）：kind|源|目标相对路径|说明[|平台]
 //   kind = qt-bin   Qt 安装目录 bin/ 下的文件
 //        = qt-plug  Qt 安装目录 plugins/ 下的文件（源路径含分类子目录）
+//        = qt-trans Qt 安装目录 translations/ 下的文件
 //        = ffmpeg   FFMPEG 发行包 bin/ 下的文件
 //        = repo     仓库根目录下的文件
+//        = syslib   不复制，仅声明为运行期必需（由系统包管理器提供的库）
+//   平台 = win32 | unix，省略表示全平台都需要。
+//          unix 覆盖 Linux 与 macOS；两者文件名不同的条目请分别写两行。
 // 说明会原样写进运行时清单，缺依赖时显示给用户。
+//
+// 2026-12-06 跨平台改造：新增「平台」列与 syslib 类型。
+//   - FFmpeg 在 unix 下走 pkg-config 链系统库（见 PluginMedia.pro），
+//     不再从仓库复制 .dll，因此 unix 侧改用 syslib 声明，避免运行时自检误报缺失。
+//   - Qt 平台插件 unix 下是 platforms/libqxcb.so（Linux）/ libqcocoa.dylib（macOS）。
 // ============================================================================
 
 // ---- Qt 模块：只有插件用到，主程序本身不链 ----
-qt-bin|Qt6Xml.dll|Qt6Xml.dll|OOXML 解析：PluginWord（.docx）、PluginBook（.epub）
-qt-bin|Qt6Pdf.dll|Qt6Pdf.dll|PDF 渲染：PluginPdf（QPdfDocument）
-qt-bin|Qt6Network.dll|Qt6Network.dll|Qt6Pdf 的运行依赖（加载时自动链入）
-qt-bin|Qt6Multimedia.dll|Qt6Multimedia.dll|音频输出：PluginMedia（QAudioSink/QAudioOutput）
-qt-bin|Qt6Svg.dll|Qt6Svg.dll|SVG 图像解码的运行库：qsvg 插件依赖
+qt-bin|Qt6Xml.dll|Qt6Xml.dll|OOXML 解析：PluginWord（.docx）、PluginBook（.epub）|win32
+qt-bin|Qt6Pdf.dll|Qt6Pdf.dll|PDF 渲染：PluginPdf（QPdfDocument）|win32
+qt-bin|Qt6Network.dll|Qt6Network.dll|Qt6Pdf 的运行依赖（加载时自动链入）|win32
+qt-bin|Qt6Multimedia.dll|Qt6Multimedia.dll|音频输出：PluginMedia（QAudioSink/QAudioOutput）|win32
+qt-bin|Qt6Svg.dll|Qt6Svg.dll|SVG 图像解码的运行库：qsvg 插件依赖|win32
 
 // ---- Qt 翻译：标准按钮（确定/取消/保存/丢弃）中文化 ----
 qt-trans|qtbase_zh_CN.qm|translations/qtbase_zh_CN.qm|Qt 标准对话框按钮的中文翻译
 
 // ---- Qt 插件：程序/插件运行期按需加载 ----
-qt-plug|platforms/qwindows.dll|platforms/qwindows.dll|Qt 平台插件：程序启动必需
-qt-plug|styles/qmodernwindowsstyle.dll|styles/qmodernwindowsstyle.dll|Windows 11 原生控件样式（缺省退回 Fusion 外观）
-qt-plug|imageformats/qjpeg.dll|imageformats/qjpeg.dll|JPEG 解码：图片插件 + docx/pptx 内嵌 jpg
-qt-plug|imageformats/qgif.dll|imageformats/qgif.dll|GIF 解码：图片插件 + 内嵌 gif
-qt-plug|imageformats/qwebp.dll|imageformats/qwebp.dll|WebP 解码：图片插件
-qt-plug|imageformats/qsvg.dll|imageformats/qsvg.dll|SVG 解码：图片插件（需要 Qt6Svg.dll）
-qt-plug|imageformats/qico.dll|imageformats/qico.dll|ICO 图标解码：图片插件
-qt-plug|imageformats/qtiff.dll|imageformats/qtiff.dll|TIFF 解码：图片插件
-qt-plug|imageformats/qtga.dll|imageformats/qtga.dll|TGA 解码：图片插件
-qt-plug|imageformats/qicns.dll|imageformats/qicns.dll|ICNS 图标解码：图片插件
-qt-plug|imageformats/qwbmp.dll|imageformats/qwbmp.dll|WBMP 解码：图片插件
-qt-plug|multimedia/windowsmediaplugin.dll|multimedia/windowsmediaplugin.dll|Windows 音频设备插件：PluginMedia 出声必需
+qt-plug|platforms/qwindows.dll|platforms/qwindows.dll|Qt 平台插件：程序启动必需|win32
+qt-plug|platforms/libqxcb.so|platforms/libqxcb.so|Qt 平台插件（X11）：程序启动必需|unix
+qt-plug|styles/qmodernwindowsstyle.dll|styles/qmodernwindowsstyle.dll|Windows 11 原生控件样式（缺省退回 Fusion 外观）|win32
+qt-plug|imageformats/qjpeg.dll|imageformats/qjpeg.dll|JPEG 解码：图片插件 + docx/pptx 内嵌 jpg|win32
+qt-plug|imageformats/qgif.dll|imageformats/qgif.dll|GIF 解码：图片插件 + 内嵌 gif|win32
+qt-plug|imageformats/qwebp.dll|imageformats/qwebp.dll|WebP 解码：图片插件|win32
+qt-plug|imageformats/qsvg.dll|imageformats/qsvg.dll|SVG 解码：图片插件（需要 Qt6Svg）|win32
+qt-plug|imageformats/qico.dll|imageformats/qico.dll|ICO 图标解码：图片插件|win32
+qt-plug|imageformats/qtiff.dll|imageformats/qtiff.dll|TIFF 解码：图片插件|win32
+qt-plug|imageformats/qtga.dll|imageformats/qtga.dll|TGA 解码：图片插件|win32
+qt-plug|imageformats/qicns.dll|imageformats/qicns.dll|ICNS 图标解码：图片插件|win32
+qt-plug|imageformats/qwbmp.dll|imageformats/qwbmp.dll|WBMP 解码：图片插件|win32
+qt-plug|multimedia/windowsmediaplugin.dll|multimedia/windowsmediaplugin.dll|Windows 音频设备插件：PluginMedia 出声必需|win32
 
 // ---- 第三方运行库：PluginMedia（FFmpeg 共享库）----
-repo|Plugins/PluginMedia/lib/avcodec-62.dll|avcodec-62.dll|音视频解码：PluginMedia
-repo|Plugins/PluginMedia/lib/avformat-62.dll|avformat-62.dll|音视频封装解析：PluginMedia
-repo|Plugins/PluginMedia/lib/avutil-60.dll|avutil-60.dll|FFmpeg 公共工具库：PluginMedia
-repo|Plugins/PluginMedia/lib/swresample-6.dll|swresample-6.dll|音频重采样：PluginMedia
-repo|Plugins/PluginMedia/lib/swscale-9.dll|swscale-9.dll|视频像素格式转换：PluginMedia
+// Windows：从仓库自带的预编译包复制。
+repo|Plugins/PluginMedia/lib/avcodec-62.dll|avcodec-62.dll|音视频解码：PluginMedia|win32
+repo|Plugins/PluginMedia/lib/avformat-62.dll|avformat-62.dll|音视频封装解析：PluginMedia|win32
+repo|Plugins/PluginMedia/lib/avutil-60.dll|avutil-60.dll|FFmpeg 公共工具库：PluginMedia|win32
+repo|Plugins/PluginMedia/lib/swresample-6.dll|swresample-6.dll|音频重采样：PluginMedia|win32
+repo|Plugins/PluginMedia/lib/swscale-9.dll|swscale-9.dll|视频像素格式转换：PluginMedia|win32
+// Linux/macOS：FFmpeg 由 pkg-config 链系统库，运行期由系统动态链接器解析，
+// 不复制任何文件；这里只声明依赖，缺失时运行时自检会给出安装提示。
+syslib|libavcodec.so|libavcodec.so|音视频解码：PluginMedia（apt install libavcodec-dev / brew install ffmpeg）|unix
+syslib|libavformat.so|libavformat.so|音视频封装解析：PluginMedia（apt install libavformat-dev / brew install ffmpeg）|unix
+syslib|libavutil.so|libavutil.so|FFmpeg 公共工具库：PluginMedia（apt install libavutil-dev / brew install ffmpeg）|unix
+syslib|libswresample.so|libswresample.so|音频重采样：PluginMedia（apt install libswresample-dev / brew install ffmpeg）|unix
+syslib|libswscale.so|libswscale.so|视频像素格式转换：PluginMedia（apt install libswscale-dev / brew install ffmpeg）|unix
 
 // ---- 备注 ----
 // 主程序自身的 Qt6Core/Qt6Gui/Qt6Widgets 与 MinGW 运行时不在此清单内：
 // 它们属于「程序本体能否启动」的前提，正式打包应先跑 windeployqt，再执行本清单。
+// unix 下对应前提是：先跑 linuxdeployqt / macdeployqt，或直接用发行版包管理器装 Qt6。
 // Plugins/PluginPdf/lib/Qt5Pdfium.dll 是迁移到 Qt6 QtPdf 之前的遗留文件，
 // PluginPdf.pro 已不链接它，因此不进清单。

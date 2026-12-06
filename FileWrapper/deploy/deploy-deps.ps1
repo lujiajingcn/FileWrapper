@@ -54,6 +54,7 @@ if (-not (Test-Path -LiteralPath $TargetDir)) {
 $runtimeLines = New-Object System.Collections.Generic.List[string]
 $copied  = 0
 $warned  = 0
+$skipped = 0
 
 foreach ($raw in (Get-Content -LiteralPath $Manifest -Encoding UTF8)) {
     $line = "$raw".Trim()
@@ -70,8 +71,28 @@ foreach ($raw in (Get-Content -LiteralPath $Manifest -Encoding UTF8)) {
     $dst  = $parts[2].Trim()
     $hint = ''
     if ($parts.Count -ge 4) { $hint = $parts[3].Trim() }
+    # Optional 5th column: platform filter (win32 | unix). Empty = all platforms.
+    $plat = ''
+    if ($parts.Count -ge 5) { $plat = $parts[4].Trim() }
     if ($kind.Length -eq 0 -or $src.Length -eq 0 -or $dst.Length -eq 0) {
         Fail "empty field in manifest line: $line"
+    }
+
+    # This script only ever runs on Windows, so unix-only entries are skipped
+    # entirely -- they must not appear in the runtime manifest either, otherwise
+    # the self-check would report libavcodec.so as missing on every Windows run.
+    if ($plat -eq 'unix') { $skipped++; continue }
+    if ($plat -ne '' -and $plat -ne 'win32') {
+        Fail "unknown platform '$plat' (expected win32, unix or empty): $line"
+    }
+
+    # syslib: declared as required at runtime but provided by the OS package
+    # manager, so there is nothing to copy. Still recorded in the runtime
+    # manifest so the self-check can report it if the loader cannot find it.
+    if ($kind -eq 'syslib') {
+        $runtimeLines.Add("$dst|$hint")
+        $skipped++
+        continue
     }
 
     $srcPath = $null
@@ -115,5 +136,5 @@ $utf8 = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllLines($runtimeManifest, $runtimeLines, $utf8)
 
 Write-Host "[deploy] copied $copied file(s) to $TargetDir"
-Write-Host "[deploy] declared $($runtimeLines.Count) entr(ies), warnings $warned"
+Write-Host "[deploy] declared $($runtimeLines.Count) entr(ies), warnings $warned, skipped(other-platform/syslib) $skipped"
 exit 0

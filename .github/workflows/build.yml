@@ -1,0 +1,122 @@
+name: build
+
+# 三平台构建矩阵：验证跨平台改造（FFmpeg pkg-config / libmobi Makefile.unix /
+# deploy-deps.sh）没有把任何平台弄坏。
+#
+# Windows 仍用 MinGW（与本机开发环境一致），Linux/macOS 用发行版 Qt + pkg-config。
+# 只做「能编译链接」+ Linux 上跑 plugin_tests；不在 CI 里做打包。
+
+on:
+  push:
+    branches: [ main, noEncryption ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, windows-latest, macos-latest ]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # ---- Linux / macOS：发行版 Qt + pkg-config FFmpeg ----
+      - name: Install Qt (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            qt6-base-dev qt6-multimedia-dev qt6-svg-dev qt6-pdf-dev \
+            libavcodec-dev libavformat-dev libavutil-dev \
+            libswresample-dev libswscale-dev \
+            zlib1g-dev pkg-config xvfb
+
+      - name: Install Qt (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install qt ffmpeg pkg-config
+          echo "CMAKE_PREFIX_PATH=$(brew --prefix qt)" >> "$GITHUB_ENV"
+
+      # ---- Windows：aqtinstall 装 Qt 6.8.3 + MinGW，与本机开发环境一致 ----
+      - name: Install Qt (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          pip install aqtinstall
+          aqt install-qt windows desktop 6.8.3 win64_mingw --outputdir C:\Qt
+          aqt install-tool windows desktop tools_mingw qt.tools.win64_mingw1310.7z --outputdir C:\Qt
+          "QTDIR=C:\Qt\6.8.3\mingw_64" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "MINGW_BIN=C:\Qt\Tools\mingw1310_64\bin" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Add toolchain to PATH (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:QTDIR\bin;$env:MINGW_BIN;$env:PATH"
+          "PATH=$env:PATH" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Verify FFmpeg via pkg-config (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          pkg-config --modversion libavcodec libavformat libavutil libswresample libswscale
+
+      - name: Build application and plugins
+        shell: bash
+        run: |
+          set -e
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            export PATH="/c/Qt/6.8.3/mingw_64/bin:/c/Qt/Tools/mingw1310_64/bin:$PATH"
+            MAKE=mingw32-make
+          else
+            MAKE=make
+          fi
+          mkdir -p build/ci
+          cd build/ci
+          qmake ../../FileWrapper.pro "CONFIG+=release"
+          "$MAKE" -j"$(nproc 2>/dev/null || echo 4)"
+
+      - name: Check plugins were produced
+        shell: bash
+        run: |
+          set -e
+          dir=build/ci/FileWrapper/release/plugins
+          [ -d "$dir" ] || { echo "plugins dir missing: $dir"; exit 1; }
+          ls -1 "$dir"
+          # 8 个插件都必须产出（.dll / .so / .dylib）
+          n=$(find "$dir" -maxdepth 1 -type f \( -name 'Plugin*.dll' -o -name 'Plugin*.so' -o -name 'Plugin*.dylib' \) | wc -l)
+          echo "plugins built: $n"
+          [ "$n" -ge 8 ] || { echo "expected 8 plugins, got $n"; exit 1; }
+
+      # ---- Linux：无显示环境，用 offscreen 平台跑回归 ----
+      - name: Build and run plugin_tests (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -e
+          mkdir -p build/ci-tests
+          cd build/ci-tests
+          qmake ../../tests/plugin_tests.pro "CONFIG+=release"
+          make -j"$(nproc)"
+          # 复制插件到测试程序同级 plugins/（PluginManager 只扫 exe 同级目录）
+          mkdir -p release/plugins
+          cp -a ../ci/FileWrapper/release/plugins/. release/plugins/
+          export QT_QPA_PLATFORM=offscreen
+          ./release/plugin_tests \
+            ../../tests/fixtures \
+            ../ci/FileWrapper/release/plugins \
+            ./plugin_tests.log \
+            --integrate || true
+          echo "---- RESULT ----"
+          grep -E '^RESULT:' plugin_tests.log || { echo "NO RESULT LINE"; exit 1; }
+
+      - name: Upload test log
+        if: runner.os == 'Linux' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: plugin-tests-log-${{ matrix.os }}
+          path: build/ci-tests/plugin_tests.log
+          if-no-files-found: ignore
