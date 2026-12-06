@@ -8,6 +8,17 @@
 #include <QFont>
 
 namespace {
+// 缓存预算：128 MB。按字节而非页数——300% 缩放下 A4 单页约 18 MB，
+// 4096 上限时单页 64 MB，按页数定上限会在高缩放下失控。
+constexpr qint64 kCacheBudgetBytes = 128LL * 1024 * 1024;
+// 预取半径：翻到第 N 页时预渲染 N±2。连续翻页时下一页基本命中。
+constexpr int kPrefetchRadius = 2;
+// 单页渲染尺寸上限。433 字节的 PDF 也能声明 12000x12000pt，
+// 无上限会一次分配 ~1.1GB。
+constexpr int kMaxPdfRenderDim = 4096;
+} // namespace
+
+namespace {
 // QPdfDocument 的错误码 -> 用户能照做的中文说明。
 // 以前这些原因只进 qWarning，界面只剩「空文档」，用户分不清"文件是空的"
 // 和"文件损坏/加密/读不到"。
@@ -35,6 +46,9 @@ QString pdfErrorText(QPdfDocument::Error err)
 
 MainWindow::MainWindow(QWidget *parent) :
     QMainWindow(parent),
+    m_renderer(nullptr),
+    m_cache(kCacheBudgetBytes),
+    m_renderEpoch(0),
     ui(new Ui::MainWindow)
 {
     ui->setupUi(this);
@@ -43,6 +57,15 @@ MainWindow::MainWindow(QWidget *parent) :
     m_nCurPage = 0;
     m_nPageCount = 0;
     m_nScale = 100;
+
+    // 异步渲染器：官方 QPdfPageRenderer，MultiThreaded 模式自带线程池。
+    // 为什么不用手写 QThread + m_doc.render()：PDFium 的文档对象不支持多线程并发访问，
+    // 手写方案要么加锁串行化（等于没异步），要么在文档关闭时与渲染线程竞态。
+    // QPdfPageRenderer 内部已处理这些，且提供 requestId 便于丢弃过期结果。
+    m_renderer = new QPdfPageRenderer(this);
+    m_renderer->setRenderMode(QPdfPageRenderer::RenderMode::MultiThreaded);
+    connect(m_renderer, &QPdfPageRenderer::pageRendered,
+            this, &MainWindow::onPageRendered);
 
     //页码
     m_lePageNum = new QLineEdit;
@@ -60,12 +83,44 @@ MainWindow::MainWindow(QWidget *parent) :
 
 MainWindow::~MainWindow()
 {
+    // 必须先让后台渲染收手，再让 m_doc 析构：否则渲染线程可能仍在访问
+    // 一个正在销毁的 QPdfDocument（use-after-free）。
+    shutdownRenderer();
     delete m_lePageNum;
     delete ui;
 }
 
+// 让在途渲染失效并等线程池收手。
+// setDocument(nullptr) 会让 QPdfPageRenderer 停止对该文档的调度；
+// 配合 disconnect 保证此后不再有回调进入本对象。
+//
+// **必须在这里重连**：clearContent() 每次打开新文档前都会调用本函数，
+// 若只 disconnect 不重连，第一次 clearContent() 之后 pageRendered 就永久失效，
+// 所有渲染结果都收不到 —— 界面会永远停在「正在渲染第 N 页…」占位图上。
+// （这个 bug 是端到端实测发现的：单元测试只覆盖缓存类，测不到信号链路。）
+void MainWindow::shutdownRenderer()
+{
+    if (!m_renderer)
+        return;
+    disconnect(m_renderer, &QPdfPageRenderer::pageRendered,
+               this, &MainWindow::onPageRendered);
+    m_renderer->setDocument(nullptr);
+    m_pending.clear();
+    m_epochByRequest.clear();
+    ++m_renderEpoch;   // 任何仍在排队的回调都会因 epoch 不匹配而被丢弃
+
+    // 立即恢复连接：本对象还要继续用（析构时除外，那时 delete m_renderer 会自然断开）。
+    // 用 Qt::UniqueConnection 防止重复连接堆积。
+    connect(m_renderer, &QPdfPageRenderer::pageRendered,
+            this, &MainWindow::onPageRendered, Qt::UniqueConnection);
+}
+
 void MainWindow::clearContent()
 {
+    // 先让在途渲染失效并收手，再关文档：顺序反了会让渲染线程访问已关闭的 m_doc。
+    shutdownRenderer();
+    m_cache.clear();
+
     // 成员声明顺序保证 m_pdfBuf 在 m_doc.close() 时仍然有效
     m_doc.close();
     m_pdfBuf.close();
@@ -123,6 +178,8 @@ bool MainWindow::showPdf(char *szBuf, qint64 nFileLen)
         return false;
     }
 
+    // 文档就绪后交给渲染器：此后渲染走后台线程，UI 不再同步等 render()。
+    m_renderer->setDocument(&m_doc);
     m_nPageCount = m_doc.pageCount();
     m_nCurPage = 0;
     gotoPage();
@@ -140,6 +197,7 @@ bool MainWindow::showPdfFile(const QString &sPath)
                           : QStringLiteral("未能读出任何页面（PDF 可能为空或已损坏）。"));
         return false;
     }
+    m_renderer->setDocument(&m_doc);   // 同内存通道：交给后台渲染器
     m_nPageCount = m_doc.pageCount();
     m_nCurPage = 0;
     gotoPage();
@@ -188,6 +246,11 @@ void MainWindow::on_actionZoomIn_triggered()
     }
     m_nScale += 5;
 
+    // 缩放变了：目标像素尺寸随之改变，在途渲染的结果尺寸已过期，必须作废；
+    // 缓存里旧尺寸的图也用不上（拉伸会糊），按新尺寸淘汰掉以免白占预算。
+    invalidateRenders();
+    if (m_nPageCount > 0)
+        m_cache.evictOtherSizes(targetSizeFor(m_nCurPage));
     updatePage();
 }
 
@@ -200,6 +263,9 @@ void MainWindow::on_actionZoomOut_triggered()
     }
     m_nScale -= 5;
 
+    invalidateRenders();
+    if (m_nPageCount > 0)
+        m_cache.evictOtherSizes(targetSizeFor(m_nCurPage));
     updatePage();
 }
 
@@ -252,6 +318,149 @@ QPixmap MainWindow::makeErrorPlaceholder(const QSize &size, const QString &msg) 
     return pm;
 }
 
+QPixmap MainWindow::makeLoadingPlaceholder(const QSize &size, int page) const
+{
+    // 与错误占位图区分：灰色文字 + "正在渲染"，用户不会误以为文件坏了。
+    QSize sz = size;
+    if (sz.width() < 240 || sz.height() < 240)
+        sz = QSize(595, 842);
+    QPixmap pm(sz);
+    pm.fill(QColor(255, 255, 255));
+    QPainter painter(&pm);
+    painter.setPen(QColor(120, 128, 140));
+    QFont font = painter.font();
+    font.setPointSizeF(qMax(10.0, qMin(sz.width(), sz.height()) / 34.0));
+    painter.setFont(font);
+    painter.drawText(pm.rect().adjusted(16, 16, -16, -16),
+                     Qt::AlignCenter | Qt::TextWordWrap,
+                     tr("正在渲染第 %1 页…").arg(page + 1));
+    painter.end();
+    return pm;
+}
+
+// 当前缩放下某页的目标像素尺寸；pagePointSize 无效时返回空 QSize。
+QSize MainWindow::targetSizeFor(int page) const
+{
+    if (page < 0 || page >= m_nPageCount)
+        return QSize();
+    // pagePointSize() 返回页面尺寸（单位 point，1/72 inch）。沿用原 QtPdfium
+    // 的 72dpi 基准：100% 缩放时 A4 约为 595x842 像素，保持视觉尺寸不变。
+    // 直接按目标分辨率渲染，比先渲染再缩放更清晰。
+    const QSizeF pt = m_doc.pagePointSize(page);
+    if (pt.isEmpty())
+        return QSize();
+
+    const qreal factor = qreal(m_nScale) / 100.0;
+    QSize target(qMax(1, qRound(pt.width()  * factor)),
+                 qMax(1, qRound(pt.height() * factor)));
+    // 单页渲染尺寸上限：无上限时畸形页面声明会一次分配 ~1.1GB。
+    if (target.width() > kMaxPdfRenderDim || target.height() > kMaxPdfRenderDim)
+        target.scale(kMaxPdfRenderDim, kMaxPdfRenderDim, Qt::KeepAspectRatio);
+    return target;
+}
+
+void MainWindow::invalidateRenders()
+{
+    // 递增 epoch：所有在途回调都会因 epoch 不匹配被丢弃。
+    // 清空 pending 允许同一页按新尺寸重新提交（否则会被"已在途"去重挡掉）。
+    ++m_renderEpoch;
+    m_pending.clear();
+    m_epochByRequest.clear();
+}
+
+void MainWindow::requestRender(int page)
+{
+    if (!m_renderer || page < 0 || page >= m_nPageCount)
+        return;
+    const QSize target = targetSizeFor(page);
+    if (target.isEmpty())
+        return;
+    // 已在途：交给原来的请求，避免重复提交把线程池占满
+    if (m_pending.contains(page))
+        return;
+
+    const quint64 reqId = m_renderer->requestPage(page, target);
+    m_pending.insert(page, reqId);
+    // 记下提交时的 epoch：回调时按 requestId 取出比对，不一致说明这期间发生过
+    // 换文档/缩放/清屏。按 requestId 而非页码索引，避免跨文档同页码互相污染。
+    m_epochByRequest.insert(reqId, m_renderEpoch);
+}
+
+void MainWindow::prefetchAround(int centerPage)
+{
+    // 先当前页（用户正在等），再由近及远：即使线程池只有 1 个线程，
+    // 当前页也会最先完成。
+    static const int kOrder[] = {0, 1, -1, 2, -2};
+    for (int delta : kOrder)
+    {
+        if (delta > kPrefetchRadius || delta < -kPrefetchRadius)
+            continue;
+        const int page = centerPage + delta;
+        if (page < 0 || page >= m_nPageCount)
+            continue;
+        const QSize target = targetSizeFor(page);
+        if (target.isEmpty() || m_cache.contains(page, target))
+            continue;   // 已缓存：不需要再渲染
+        requestRender(page);
+    }
+}
+
+void MainWindow::onPageRendered(int pageNumber, QSize imageSize, const QImage &image,
+                                QPdfDocumentRenderOptions options, quint64 requestId)
+{
+    Q_UNUSED(options);
+
+    // 渲染结果回来了，但它可能已经过期：
+    //   * 换文档 / 缩放 / 清屏 → epoch 已变
+    //   * 文档已关闭 → pageCount 归零
+    // 这两种情况都必须丢弃，否则旧文档/旧尺寸的图会盖掉新画面。
+    if (m_nPageCount <= 0 || pageNumber < 0 || pageNumber >= m_nPageCount)
+        return;
+
+    // 从 pending 移除：无论是否过期，这个请求都结束了
+    m_pending.remove(pageNumber);
+
+    // epoch 比对：请求提交时记下的 epoch 与当前不一致 → 这是在途的旧请求，丢弃。
+    //
+    // **必须按 requestId 索引，不能按页码**：换文档时两份 PDF 的同一页会互相污染 ——
+    // A 的过期回调到达时按页码 take，会把 B 刚写入的 epoch 记录取走并"通过"校验，
+    // 等 B 的真结果回来时记录已被消耗，take 返回默认值 0 被误判为过期，
+    // 画面就永久停在占位图上（实测踩到：换文档后一直显示"正在渲染第 1 页…"）。
+    // requestId 全局唯一且随信号回传，天然不会串。
+    const quint64 reqEpoch = m_epochByRequest.take(requestId);
+    if (reqEpoch != m_renderEpoch)
+        return;
+
+    if (image.isNull())
+    {
+        qWarning() << "[PluginPdf] 第" << (pageNumber + 1) << "页渲染失败（返回空图）";
+        // 只有当前页的失败才画错误占位图；预取页失败静默（不打扰用户）
+        if (pageNumber == m_nCurPage)
+        {
+            const QSize target = targetSizeFor(pageNumber);
+            m_lbContent->setPixmap(makeErrorPlaceholder(
+                target, tr("第 %1 页渲染失败\n\n文档可能已损坏，或该页内容不受支持。")
+                           .arg(pageNumber + 1)));
+        }
+        return;
+    }
+
+    // 尺寸与当前缩放不一致 → 说明这是缩放前的旧请求结果，丢弃。
+    // （epoch 已在缩放时递增，这里再比一次尺寸是双保险）
+    const QSize expected = targetSizeFor(pageNumber);
+    if (expected != imageSize)
+        return;
+
+    // 写入缓存（预取页也进缓存，这是预取的意义所在）
+    m_cache.insert(pageNumber, imageSize, image);
+
+    // 只有当前页才更新界面；预取页只入缓存，等用户翻过去时直接命中
+    if (pageNumber != m_nCurPage)
+        return;
+
+    m_lbContent->setPixmap(QPixmap::fromImage(image));
+}
+
 void MainWindow::updatePage()
 {
     // P2-10：空文档由 clearContent() 显示"空文档"占位，这里不再渲染
@@ -265,37 +474,32 @@ void MainWindow::updatePage()
         setLineEditPageNum();
     }
 
-    // pagePointSize() 返回页面尺寸（单位 point，1/72 inch）。沿用原 QtPdfium
-    // 的 72dpi 基准：100% 缩放时 A4 约为 595x842 像素，保持视觉尺寸不变。
-    // 直接按目标分辨率调用 render()，比先渲染再缩放更清晰。
-    const QSizeF pt = m_doc.pagePointSize(m_nCurPage);
-    QSize target;
-    if (!pt.isEmpty())
+    const QSize target = targetSizeFor(m_nCurPage);
+    if (target.isEmpty())
     {
-        const qreal factor = qreal(m_nScale) / 100.0;
-        target = QSize(qMax(1, qRound(pt.width()  * factor)),
-                       qMax(1, qRound(pt.height() * factor)));
-        // 433 字节的 PDF 也能声明 12000x12000pt；无上限会一次分配 ~1.1GB。
-        constexpr int kMaxPdfRenderDim = 4096;
-        if (target.width() > kMaxPdfRenderDim || target.height() > kMaxPdfRenderDim)
-            target.scale(kMaxPdfRenderDim, kMaxPdfRenderDim, Qt::KeepAspectRatio);
-        const QImage pdfImage = m_doc.render(m_nCurPage, target);
-        if (!pdfImage.isNull())
-        {
-            m_lbContent->setPixmap(QPixmap::fromImage(pdfImage));
-            return;
-        }
-        qWarning() << "[PluginPdf] 第" << (m_nCurPage + 1) << "页渲染失败（返回空图）";
+        qWarning() << "[PluginPdf] 第" << (m_nCurPage + 1) << "页尺寸无效，无法渲染";
+        m_lbContent->setPixmap(makeErrorPlaceholder(
+            target, tr("第 %1 页渲染失败\n\n文档可能已损坏，或该页内容不受支持。")
+                       .arg(m_nCurPage + 1)));
+        return;
+    }
+
+    // 缓存命中：直接上屏，零渲染延迟（这是异步化之后"翻页变快"的来源）
+    const QImage cached = m_cache.take(m_nCurPage, target);
+    if (!cached.isNull())
+    {
+        m_lbContent->setPixmap(QPixmap::fromImage(cached));
     }
     else
     {
-        qWarning() << "[PluginPdf] 第" << (m_nCurPage + 1) << "页尺寸无效，无法渲染";
+        // 未命中：先上"正在渲染"占位图，保证页码与画面对应，
+        // 渲染完成后由 onPageRendered 替换（见该函数末尾）。
+        m_lbContent->setPixmap(makeLoadingPlaceholder(target, m_nCurPage));
+        requestRender(m_nCurPage);
     }
 
-    // P2-10：渲染失败/尺寸无效时，用"当前页"的错误占位图替换画面，
-    // 而不是继续显示上一页的 pixmap（否则页码和画面会对不上）。
-    m_lbContent->setPixmap(makeErrorPlaceholder(
-        target, tr("第 %1 页渲染失败\n\n文档可能已损坏，或该页内容不受支持。").arg(m_nCurPage + 1)));
+    // 无论当前页是否命中，都把邻近页排进队列：连续翻页时下一页基本命中。
+    prefetchAround(m_nCurPage);
 }
 
 void MainWindow::getLineEditPageNum()

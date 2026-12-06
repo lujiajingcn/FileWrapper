@@ -18,10 +18,12 @@ CONFIG += c++17
 
 SOURCES += \
         mainwindow.cpp \
+        pdfpagecache.cpp \
         pluginpdf.cpp
 
 HEADERS += \
         mainwindow.h \
+        pdfpagecache.h \
         pluginpdf.h
 
 FORMS += \
