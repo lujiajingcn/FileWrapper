@@ -1432,12 +1432,17 @@ static void verifyOtherViewers(const QString &work)
             // 本机有输出设备时，纯音频文件必须能打开：
             // 插件早期用 defaultAudioOutput().isNull()/isFormatSupported() 前置拦截，
             // 在 Qt 6.8 Windows 上把可用设备误判成"没有设备/格式不支持"，这里守住回归。
+            //
+            // 判据必须是「有设备 => 必须打开成功」，即 !bHasAudioOutput || bOpen。
+            // 早期写成 bHasAudioOutput || bOpen 是恒真的假断言（有设备就通过，
+            // bOpen 根本没参与判定），回退修复后这条依然 PASS，守不住回归。
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
             const bool bHasAudioOutput = !QMediaDevices::defaultAudioOutput().isNull()
                                       || !QMediaDevices::audioOutputs().isEmpty();
-            report(bHasAudioOutput || bOpen,
+            report(!bHasAudioOutput || bOpen,
                    QStringLiteral("V13g: audio-only file opens when an output device exists"
-                                  " (devices=%1, defaultNull=%2, reason='%3')")
+                                  " (opened=%1, devices=%2, defaultNull=%3, reason='%4')")
+                       .arg(int(bOpen))
                        .arg(QMediaDevices::audioOutputs().size())
                        .arg(int(QMediaDevices::defaultAudioOutput().isNull()))
                        .arg(p->lastError().left(60)));
