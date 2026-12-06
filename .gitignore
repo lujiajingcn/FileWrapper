@@ -76,6 +76,19 @@ qrc_*.cpp
 /.workbuddy/FileWrapper/debug/
 /.workbuddy/FileWrapper/release/
 
+# 2026-12-06：memory 已停止跟踪（本地保留、不再公开）。
+# 原注释「故意保留可见」已作废——笔记含本机路径与排错细节，不适合随仓库公开。
+/.workbuddy/
+
+# --- 一次性评审 / 审计产物（不入库）---
+# AI 审计报告、测试报告、界面对比截图：结论已落到代码与 README，
+# 过程文档含本机路径与内部编号，不随仓库分发。
+/AUDIT_*.md
+/CODE_AUDIT_*.md
+/FIX_REPORT_*.md
+/TEST_REPORT_*.md
+/ui-review/
+
 # --- 测试构建产物（tests/ 的源码与素材入库，构建与日志不入库）---
 /tests/build/
 
