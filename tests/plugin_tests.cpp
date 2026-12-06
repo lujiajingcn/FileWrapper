@@ -44,6 +44,10 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+#include <QMediaDevices>
+#include <QAudioDevice>
+#endif
 #include <QModelIndex>
 #include <QPixmap>
 #include <QPluginLoader>
@@ -1424,6 +1428,20 @@ static void verifyOtherViewers(const QString &work)
             auto *pTime = pWin ? pWin->findChild<QLabel *>(QStringLiteral("timeLabel")) : nullptr;
             auto *pSlider = pWin ? pWin->findChild<QSlider *>(QStringLiteral("progressSlider")) : nullptr;
             auto *pVideo = pWin ? pWin->findChild<QLabel *>(QStringLiteral("videoLabel")) : nullptr;
+
+            // 本机有输出设备时，纯音频文件必须能打开：
+            // 插件早期用 defaultAudioOutput().isNull()/isFormatSupported() 前置拦截，
+            // 在 Qt 6.8 Windows 上把可用设备误判成"没有设备/格式不支持"，这里守住回归。
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+            const bool bHasAudioOutput = !QMediaDevices::defaultAudioOutput().isNull()
+                                      || !QMediaDevices::audioOutputs().isEmpty();
+            report(bHasAudioOutput || bOpen,
+                   QStringLiteral("V13g: audio-only file opens when an output device exists"
+                                  " (devices=%1, defaultNull=%2, reason='%3')")
+                       .arg(QMediaDevices::audioOutputs().size())
+                       .arg(int(QMediaDevices::defaultAudioOutput().isNull()))
+                       .arg(p->lastError().left(60)));
+#endif
 
             // P1-20：纯音频在音频设备不可用时必须“明确失败 + 复位界面”，
             // 而不是显示成正在播放。无声卡的 CI/远程环境走这条分支。
