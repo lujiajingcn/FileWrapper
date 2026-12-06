@@ -29,7 +29,9 @@
 #include <QLineEdit>
 #include <QPixmap>
 #include <QPluginLoader>
+#include <QScrollArea>
 #include <QSet>
+#include <QStatusBar>
 #include <QThread>
 #include <QTimer>
 #include <QToolBar>
@@ -155,6 +157,26 @@ static int waitForPageChange(QLabel *lb, int budgetMs)
         QThread::msleep(1);
     }
     return -1;
+}
+
+// 页面边框色（与 mainwindow.cpp 的 kPageFrameColor 一致）与视图底色。
+static const QColor kFrameColor(0x4A, 0x4F, 0x57);
+static const QColor kViewportColor(0xD5, 0xD9, 0xDF);
+
+// 四角 + 四边中点是否都落在边框色上 —— 页面范围是否被标出来。
+static bool hasPageFrame(const QImage &img)
+{
+    if (img.isNull() || img.width() < 4 || img.height() < 4)
+        return false;
+    const int w = img.width(), h = img.height();
+    const QPoint pts[8] = {
+        QPoint(0, 0), QPoint(w - 1, 0), QPoint(0, h - 1), QPoint(w - 1, h - 1),
+        QPoint(w / 2, 0), QPoint(w / 2, h - 1), QPoint(0, h / 2), QPoint(w - 1, h / 2)
+    };
+    for (const QPoint &p : pts)
+        if (img.pixelColor(p) != kFrameColor)
+            return false;
+    return true;
 }
 
 int main(int argc, char *argv[])
@@ -351,6 +373,126 @@ int main(int argc, char *argv[])
     {
         const QPixmap pm = lb->pixmap();
         check(!pm.isNull(), "连续缩放后画面仍有效（无崩溃/无空图）");
+    }
+
+    section("6b. 页面范围标记：边框 + 视图底色 + 状态栏尺寸");
+    // 白底 PDF 铺在白底视图里看不出页面到哪儿为止，这里验证"范围被标出来"：
+    //   * 视图底色是浅灰（白纸边缘可辨）
+    //   * 上屏的每一页四边都有 1px 内侧边框
+    //   * 边框不改变图像尺寸（滚动范围 / 适合宽度高度算出的比例都不受影响）
+    //   * 状态栏给出页面尺寸（pt / mm / 英寸）+ 显示像素 + 缩放比例与模式
+    {
+        auto *sa = w->findChild<QScrollArea *>(QStringLiteral("scrollArea"));
+        auto *sb = w->findChild<QStatusBar *>();
+        auto *actFitW = w->findChild<QAction *>(QStringLiteral("actionFitWidth"));
+        auto *actFitH = w->findChild<QAction *>(QStringLiteral("actionFitHeight"));
+        auto *actReal = w->findChild<QAction *>(QStringLiteral("actionActualSize"));
+        check(sa && sb && actFitW && actFitH && actReal, "scrollArea/statusBar/3 个缩放动作找到");
+        if (sa && sb && actFitW && actFitH && actReal) {
+            const QColor vc = sa->viewport()->palette().color(QPalette::Window);
+            std::printf("  viewport 底色: %s（期望 %s）\n",
+                        qPrintable(vc.name()), qPrintable(kViewportColor.name()));
+            check(vc == kViewportColor, "视图底色为浅灰（白纸边缘可辨）");
+            check((lb->alignment() & Qt::AlignHCenter) && (lb->alignment() & Qt::AlignVCenter),
+                  "页面在视图中居中");
+
+            const QImage img0 = lb->pixmap().toImage();
+            check(hasPageFrame(img0), "当前页四边有页面边框（页面范围已标出）");
+            check(img0.pixelColor(img0.width() / 2, img0.height() / 2) != kFrameColor,
+                  "边框只占最外 1px，未覆盖页面中部");
+
+            const QString msg = sb->currentMessage();
+            std::printf("  状态栏: \"%s\"\n", qPrintable(msg));
+            check(msg.contains(QStringLiteral("页面尺寸")), "状态栏含「页面尺寸」");
+            check(msg.contains(QStringLiteral("pt")) && msg.contains(QStringLiteral("mm"))
+                      && msg.contains(QStringLiteral("英寸")),
+                  "页面尺寸同时给出 pt / mm / 英寸");
+            check(msg.contains(QStringLiteral("显示 %1 × %2 px")
+                                   .arg(img0.width()).arg(img0.height())),
+                  "状态栏显示像素 == 实际 pixmap 尺寸（边框不改变尺寸）");
+
+            // 换三种比例：边框都在，且状态栏的模式文字跟着变
+            actFitW->trigger();
+            spin(50);
+            waitForRealPage(lb, 20000);
+            QString m = sb->currentMessage();
+            std::printf("  适合宽度状态栏: \"%s\"\n", qPrintable(m));
+            check(hasPageFrame(lb->pixmap().toImage()), "适合宽度后边框仍在");
+            check(m.contains(QStringLiteral("适合宽度")), "状态栏模式 = 适合宽度");
+            check(m.contains(QStringLiteral("显示 %1 × %2 px")
+                                 .arg(lb->pixmap().width()).arg(lb->pixmap().height())),
+                  "适合宽度下显示像素与 pixmap 一致");
+
+            actFitH->trigger();
+            spin(50);
+            waitForRealPage(lb, 20000);
+            m = sb->currentMessage();
+            std::printf("  适合高度状态栏: \"%s\"\n", qPrintable(m));
+            check(hasPageFrame(lb->pixmap().toImage()), "适合高度后边框仍在");
+            check(m.contains(QStringLiteral("适合高度")), "状态栏模式 = 适合高度");
+
+            actReal->trigger();
+            spin(50);
+            waitForRealPage(lb, 20000);
+            m = sb->currentMessage();
+            std::printf("  实际大小状态栏: \"%s\"\n", qPrintable(m));
+            check(hasPageFrame(lb->pixmap().toImage()), "实际大小后边框仍在");
+            check(m.contains(QStringLiteral("100%")) && m.contains(QStringLiteral("手动")),
+                  "实际大小 = 100% 手动");
+
+            // ---- 三个按钮互斥：任何时刻最多一个按下，且与当前模式一致 ----
+            // 统计"此刻有几个按下"的小工具
+            auto checkedCount = [&]() {
+                int n = 0;
+                if (actFitW->isChecked()) ++n;
+                if (actFitH->isChecked()) ++n;
+                if (actReal->isChecked()) ++n;
+                return n;
+            };
+            auto onlyChecked = [&](QAction *expect) {
+                return checkedCount() == 1 && expect->isChecked();
+            };
+
+            check(onlyChecked(actReal), "实际大小后：只有「实际大小」按下");
+            check(actFitW->isCheckable() && actFitH->isCheckable() && actReal->isCheckable(),
+                  "三个动作都是 checkable（可显示按下态）");
+
+            actFitW->trigger();
+            spin(50);
+            check(onlyChecked(actFitW), "点「适合宽度」后：只有它按下（其余自动弹起）");
+
+            actFitH->trigger();
+            spin(50);
+            check(onlyChecked(actFitH), "点「适合高度」后：只有它按下");
+
+            // 再点一次已按下的按钮：互斥组不允许弹起，否则会出现"三个都没按"的中间态
+            actFitH->trigger();
+            spin(50);
+            check(onlyChecked(actFitH), "重复点已按下的「适合高度」：保持按下，不会弹起");
+
+            actReal->trigger();
+            spin(50);
+            check(onlyChecked(actReal), "点「实际大小」后：只有它按下");
+
+            // 手动放大/缩小到非 100%：不属于任何预设模式，三个都不按
+            actZIn->trigger();
+            spin(50);
+            check(checkedCount() == 0, "手动放大到 105%：三个按钮都不按");
+
+            // 再缩回 100%：就是实际大小，「实际大小」重新按下
+            actZOut->trigger();
+            spin(50);
+            check(onlyChecked(actReal), "手动缩回 100%：「实际大小」重新按下");
+
+            // 窗口 resize 只影响「适合」模式；手动 100% 不应被改写
+            w->resize(1100, 900);
+            QApplication::processEvents();
+            spin(50);
+            check(onlyChecked(actReal), "手动 100% 下 resize：勾选状态不被改写");
+            w->resize(1000, 800);
+            QApplication::processEvents();
+            spin(50);
+        }
     }
 
     section("7. 跳页（末页 / 首页）");

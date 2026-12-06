@@ -2,6 +2,7 @@
 #define MAINWINDOW_H
 
 #include <QMainWindow>
+#include <QActionGroup>
 #include <QByteArray>
 #include <QBuffer>
 #include <QHash>
@@ -10,6 +11,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPixmap>
+#include <QResizeEvent>
 #include <QSize>
 
 #include "pdfpagecache.h"
@@ -50,11 +52,21 @@ private slots:
 
     void on_actionZoomOut_triggered();
 
+    void on_actionFitWidth_triggered();
+
+    void on_actionFitHeight_triggered();
+
+    void on_actionActualSize_triggered();
+
 private slots:
     void gotoPage();
     // QPdfPageRenderer::pageRendered 的回调：只在 epoch 与尺寸都匹配时才落到界面/缓存
     void onPageRendered(int pageNumber, QSize imageSize, const QImage &image,
                         QPdfDocumentRenderOptions options, quint64 requestId);
+
+protected:
+    // 窗口尺寸变化时，FitWidth/FitHeight 需要按新的视图尺寸重算比例。
+    void resizeEvent(QResizeEvent *event) override;
 
 private:
     void updatePage();
@@ -69,6 +81,26 @@ private:
     QPixmap makeErrorPlaceholder(const QSize &size, const QString &msg) const;
     // 缓存未命中时显示的"正在渲染"占位图（与错误占位图区分，避免用户以为文件坏了）
     QPixmap makeLoadingPlaceholder(const QSize &size, int page) const;
+
+    // 把一页画面（真实渲染页 / 占位图）描上页面边框后上屏。
+    // 边框画在图像内侧 1px，不改变图像尺寸，因此滚动范围与「适合宽度/高度」
+    // 算出的比例都不受影响。白底 PDF 铺在白底视图里看不出页面边界，靠它标出页面范围。
+    void setPagePixmap(const QPixmap &page);
+    // 状态栏显示当前页的页面尺寸（pt / mm / 英寸）、实际显示像素尺寸、缩放比例与模式。
+    // 用户「看不出这页到底多大」时，这里给出可核对的数字。
+    void updatePageInfo();
+
+    // 视图可用区域（scrollArea 的 viewport 尺寸）。取不到时返回空 QSize。
+    QSize viewportSize() const;
+    // 按当前缩放模式把 m_nScale 重新算出来（FitWidth/FitHeight 依赖视图尺寸与页面尺寸）。
+    // 返回 false 表示算不出（无文档/页面尺寸无效/视图尺寸不可用），此时保持原比例。
+    bool recomputeFitScale();
+    // 应用新的缩放比例：作废在途渲染、淘汰旧尺寸缓存、刷新当前页。
+    void applyScale(int newScale);
+    // 把「适合宽度 / 适合高度 / 实际大小」三个可勾选动作的勾选状态同步成当前缩放模式。
+    // 三者互斥（QActionGroup exclusive）：任何时刻最多一个按下；
+    // 手动放大/缩小到非 100% 时三个都不按（"当前不是任何一个预设模式"）。
+    void syncZoomActions();
 
     // 当前缩放下的目标像素尺寸；pagePointSize 无效时返回空 QSize
     QSize targetSizeFor(int page) const;
@@ -103,6 +135,13 @@ private:
     int            m_nPageCount;
     int            m_nCurPage;
     int            m_nScale;
+    // 缩放模式：Manual 用 m_nScale；FitWidth/FitHeight 下 m_nScale 由视图尺寸算出，
+    // 窗口 resize 时需要重算（见 resizeEvent）。
+    enum class ZoomMode { Manual, FitWidth, FitHeight };
+    ZoomMode       m_zoomMode;
+    // 「适合宽度 / 适合高度 / 实际大小」的互斥组（exclusive）：
+    // 用户点已按下的那个不会把它弹起来（否则会出现"三个都没按"的中间态）。
+    QActionGroup  *m_zoomGroup;
     QLabel        *m_lbContent;
     QLineEdit     *m_lePageNum;
     QString        m_lastError;   // 最近一次打开失败的原因（中文）

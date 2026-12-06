@@ -4,8 +4,11 @@
 #include <QImage>
 #include <QPixmap>
 #include <QPainter>
+#include <QPen>
 #include <QColor>
 #include <QFont>
+#include <QPalette>
+#include <QStatusBar>
 
 namespace {
 // 缓存预算：128 MB。按字节而非页数——300% 缩放下 A4 单页约 18 MB，
@@ -16,6 +19,20 @@ constexpr int kPrefetchRadius = 2;
 // 单页渲染尺寸上限。433 字节的 PDF 也能声明 12000x12000pt，
 // 无上限会一次分配 ~1.1GB。
 constexpr int kMaxPdfRenderDim = 4096;
+// 手动缩放的上下限（与放大/缩小按钮一致）。
+constexpr int kMinScale = 20;
+constexpr int kMaxScale = 300;
+// 「适合宽度/高度」算出的比例允许落在手动区间之外：小窗口下 A4 适合宽度可能 < 20%，
+// 大窗口下适合高度可能 > 300%。因此单独给一个更宽的夹紧范围，只防止 0/负数与失控放大。
+constexpr int kMinFitScale = 5;
+constexpr int kMaxFitScale = 800;
+// 视图四周留白：适合宽度/高度时不能贴边，否则滚动条会与内容重叠。
+constexpr int kFitMargin = 8;
+// 页面边框颜色：必须同时与「白纸」和「灰底视图」都有足够对比度，
+// 否则白底 PDF 铺在浅色视图里完全看不出页面边界。
+const QColor kPageFrameColor(0x4A, 0x4F, 0x57);
+// 视图底色：故意不用白色，让白色页面的边缘自然显现（配合 kPageFrameColor 双保险）。
+const QColor kViewportColor(0xD5, 0xD9, 0xDF);
 } // namespace
 
 namespace {
@@ -57,6 +74,28 @@ MainWindow::MainWindow(QWidget *parent) :
     m_nCurPage = 0;
     m_nPageCount = 0;
     m_nScale = 100;
+    m_zoomMode = ZoomMode::Manual;
+
+    // 页面小于视图时居中显示（原来贴左上角，页面范围不直观）。
+    m_lbContent->setAlignment(Qt::AlignCenter);
+
+    // 视图底色改成浅灰：白底 PDF 铺在白底视图里看不出页面边界，
+    // 灰底 + 页面边框（见 setPagePixmap）才能把"这一页到哪儿为止"标出来。
+    if (ui->scrollArea && ui->scrollArea->viewport())
+    {
+        QPalette pal = ui->scrollArea->viewport()->palette();
+        pal.setColor(QPalette::Window, kViewportColor);
+        pal.setColor(QPalette::Base, kViewportColor);
+        ui->scrollArea->viewport()->setAutoFillBackground(true);
+        ui->scrollArea->viewport()->setPalette(pal);
+    }
+    if (ui->scrollAreaWidgetContents)
+    {
+        QPalette pal = ui->scrollAreaWidgetContents->palette();
+        pal.setColor(QPalette::Window, kViewportColor);
+        ui->scrollAreaWidgetContents->setAutoFillBackground(true);
+        ui->scrollAreaWidgetContents->setPalette(pal);
+    }
 
     // 异步渲染器：官方 QPdfPageRenderer，MultiThreaded 模式自带线程池。
     // 为什么不用手写 QThread + m_doc.render()：PDFium 的文档对象不支持多线程并发访问，
@@ -66,6 +105,18 @@ MainWindow::MainWindow(QWidget *parent) :
     m_renderer->setRenderMode(QPdfPageRenderer::RenderMode::MultiThreaded);
     connect(m_renderer, &QPdfPageRenderer::pageRendered,
             this, &MainWindow::onPageRendered);
+
+    // 「适合宽度 / 适合高度 / 实际大小」做成互斥的"当前模式"指示器：
+    //   * exclusive 组保证用户点已按下的那个不会把它弹起来（避免出现三个都没按的中间态）
+    //   * 真正的勾选状态由 syncZoomActions() 按 m_zoomMode / m_nScale 统一回写，
+    //     不依赖 QActionGroup 的自动勾选 —— 手动放大/缩小后必须三个都不按，
+    //     这件事自动勾选做不到（它只认"谁被点了"）。
+    m_zoomGroup = new QActionGroup(this);
+    m_zoomGroup->setExclusive(true);
+    m_zoomGroup->addAction(ui->actionFitWidth);
+    m_zoomGroup->addAction(ui->actionFitHeight);
+    m_zoomGroup->addAction(ui->actionActualSize);
+    syncZoomActions();
 
     //页码
     m_lePageNum = new QLineEdit;
@@ -79,6 +130,7 @@ MainWindow::MainWindow(QWidget *parent) :
     m_lbContent->setText(tr("空文档"));
     updatePageActions();
     setLineEditPageNum();
+    updatePageInfo();
 }
 
 MainWindow::~MainWindow()
@@ -128,11 +180,17 @@ void MainWindow::clearContent()
     m_nPageCount = 0;
     m_nCurPage = 0;
     m_lastError.clear();   // 每次打开尝试/清屏都清掉上一次的失败原因
+    // 缩放回到手动 100%：新文档的页面尺寸未知，沿用上一份文档算出的「适合」比例
+    // 可能让新文档一打开就过大或过小。
+    m_zoomMode = ZoomMode::Manual;
+    m_nScale = 100;
+    syncZoomActions();   // 复位为「实际大小」按下（新文档默认 100%）
     // P2-10：0 页时给出明确的"空文档"文案，并禁用翻页动作；
     // 页码框同样显示"空文档"，避免出现 "1/0" 这种无意义的页码。
     if (m_lbContent) m_lbContent->setText(tr("空文档"));
     updatePageActions();
     setLineEditPageNum();
+    updatePageInfo();
 }
 
 // 打开失败：清掉旧画面并把中文原因留在内容区（插件层 lastError() 同时回报宿主）
@@ -142,6 +200,8 @@ void MainWindow::showLoadError(const QString &msg)
     if (!m_lbContent) return;
     m_lbContent->setPixmap(QPixmap());   // QLabel 的 pixmap 与 text 互斥，先清图再写字
     m_lbContent->setText(msg);
+    if (ui && ui->statusBar)
+        ui->statusBar->showMessage(msg);   // 状态栏同步原因，别只留一句"空文档"
 }
 
 bool MainWindow::showPdf(char *szBuf, qint64 nFileLen)
@@ -240,33 +300,174 @@ void MainWindow::on_actionLastPage_triggered()
 void MainWindow::on_actionZoomIn_triggered()
 {
     // 原判断是 >300，从 300 还能再加到 305%，越过声明的上限；改为 >= 停在 300%
-    if(m_nScale >= 300)
+    if(m_nScale >= kMaxScale)
     {
         return;
     }
-    m_nScale += 5;
-
-    // 缩放变了：目标像素尺寸随之改变，在途渲染的结果尺寸已过期，必须作废；
-    // 缓存里旧尺寸的图也用不上（拉伸会糊），按新尺寸淘汰掉以免白占预算。
-    invalidateRenders();
-    if (m_nPageCount > 0)
-        m_cache.evictOtherSizes(targetSizeFor(m_nCurPage));
-    updatePage();
+    // 手动缩放后退出「适合」模式：否则窗口一 resize 又会被重算回适合比例。
+    m_zoomMode = ZoomMode::Manual;
+    applyScale(m_nScale + 5);
 }
 
 void MainWindow::on_actionZoomOut_triggered()
 {
     // 同理，原判断 <20 会让 20% 再减到 15%，越过声明的下限
-    if(m_nScale <= 20)
+    if(m_nScale <= kMinScale)
     {
         return;
     }
-    m_nScale -= 5;
+    m_zoomMode = ZoomMode::Manual;
+    applyScale(m_nScale - 5);
+}
+
+// 把三个可勾选动作的勾选状态同步成当前缩放模式（三者互斥）：
+//   * FitWidth / FitHeight  → 对应按钮按下
+//   * Manual 且比例 == 100% → 「实际大小」按下（100% 就是实际大小）
+//   * Manual 且比例 != 100% → 三个都不按（当前是手动缩放，不属于任何预设）
+//
+// 为什么状态要在这里统一回写，而不能只靠 QActionGroup 的自动勾选：
+// 自动勾选只认"用户点了谁"，而「放大/缩小」把模式改回手动后必须三个都不按，
+// 「实际大小」也要在比例恰好回到 100% 时才重新按下 —— 这两件事只能由状态推导。
+//
+// 写之前临时关掉 exclusive：Qt 的互斥组对**程序** setChecked(false) 的行为在
+// 不同版本上并不一致，关掉再写可保证"三个都不按"一定生效，写完立即恢复互斥。
+void MainWindow::syncZoomActions()
+{
+    if (!ui || !m_zoomGroup)
+        return;
+
+    const bool bWasExclusive = m_zoomGroup->isExclusive();
+    if (bWasExclusive)
+        m_zoomGroup->setExclusive(false);
+
+    ui->actionFitWidth->setChecked(m_zoomMode == ZoomMode::FitWidth);
+    ui->actionFitHeight->setChecked(m_zoomMode == ZoomMode::FitHeight);
+    ui->actionActualSize->setChecked(m_zoomMode == ZoomMode::Manual && m_nScale == 100);
+
+    if (bWasExclusive)
+        m_zoomGroup->setExclusive(true);
+}
+
+// 应用新的缩放比例。缩放变了：目标像素尺寸随之改变，在途渲染的结果尺寸已过期，
+// 必须作废；缓存里旧尺寸的图也用不上（拉伸会糊），按新尺寸淘汰掉以免白占预算。
+void MainWindow::applyScale(int newScale)
+{
+    const int clamped = qBound(kMinFitScale, newScale, kMaxFitScale);
+    if (clamped == m_nScale && m_nPageCount > 0)
+    {
+        // 比例没变（例如适合宽度算出的值与当前一致）：无需作废重渲染。
+        return;
+    }
+    m_nScale = clamped;
 
     invalidateRenders();
     if (m_nPageCount > 0)
         m_cache.evictOtherSizes(targetSizeFor(m_nCurPage));
+    syncZoomActions();
     updatePage();
+}
+
+// scrollArea 的 viewport 尺寸，即真正能用来显示页面的区域。
+QSize MainWindow::viewportSize() const
+{
+    if (!ui || !ui->scrollArea)
+        return QSize();
+    QWidget *vp = ui->scrollArea->viewport();
+    if (!vp)
+        return QSize();
+    return vp->size();
+}
+
+// 按当前缩放模式重算 m_nScale。
+// 适合宽度/高度以「当前页」的页面尺寸为基准：同一份 PDF 各页尺寸可能不同，
+// 换页后由 updatePage() 再次调用本函数，保证每页都铺满对应方向。
+bool MainWindow::recomputeFitScale()
+{
+    if (m_zoomMode == ZoomMode::Manual)
+        return false;
+    if (m_nPageCount <= 0 || m_nCurPage < 0 || m_nCurPage >= m_nPageCount)
+        return false;
+
+    const QSizeF pt = m_doc.pagePointSize(m_nCurPage);
+    if (pt.isEmpty())
+        return false;
+
+    const QSize vp = viewportSize();
+    if (vp.isEmpty())
+        return false;   // 视图还没布局好（构造初期），保持原比例等下次 resize
+
+    // 预留边距，并扣掉可能出现的滚动条厚度：适合宽度后页面通常比视图高，
+    // 纵向滚动条会占掉宽度，不预留会导致"铺满"后又出现横向滚动条。
+    const int availW = vp.width()  - 2 * kFitMargin;
+    const int availH = vp.height() - 2 * kFitMargin;
+    if (availW <= 0 || availH <= 0)
+        return false;
+
+    const qreal base = (m_zoomMode == ZoomMode::FitWidth) ? pt.width() : pt.height();
+    const qreal avail = (m_zoomMode == ZoomMode::FitWidth) ? qreal(availW) : qreal(availH);
+    if (base <= 0.0 || avail <= 0.0)
+        return false;
+
+    // pagePointSize 单位是 point，100% 对应 1pt = 1px（沿用 targetSizeFor 的 72dpi 基准）。
+    const int scale = qRound(avail / base * 100.0);
+    const int clamped = qBound(kMinFitScale, scale, kMaxFitScale);
+    if (clamped == m_nScale)
+        return true;    // 比例未变，调用方无需重渲染
+
+    m_nScale = clamped;
+    invalidateRenders();
+    if (m_nPageCount > 0)
+        m_cache.evictOtherSizes(targetSizeFor(m_nCurPage));
+    return true;
+}
+
+void MainWindow::on_actionFitWidth_triggered()
+{
+    if (m_nPageCount <= 0)
+        return;
+    m_zoomMode = ZoomMode::FitWidth;
+    // 先同步勾选：recomputeFitScale() 可能返回 false（视图未布局好/页面尺寸无效），
+    // 那种情况下不会走 updatePage()，按钮仍必须反映用户刚选的模式。
+    syncZoomActions();
+    if (recomputeFitScale())
+    {
+        syncZoomActions();
+        updatePage();
+    }
+}
+
+void MainWindow::on_actionFitHeight_triggered()
+{
+    if (m_nPageCount <= 0)
+        return;
+    m_zoomMode = ZoomMode::FitHeight;
+    syncZoomActions();
+    if (recomputeFitScale())
+    {
+        syncZoomActions();
+        updatePage();
+    }
+}
+
+void MainWindow::on_actionActualSize_triggered()
+{
+    if (m_nPageCount <= 0)
+        return;
+    // 实际大小 = 100%，并退出「适合」模式（否则 resize 会把它重算掉）。
+    m_zoomMode = ZoomMode::Manual;
+    syncZoomActions();   // 比例本来就是 100% 时 applyScale 会提前返回，这里先落状态
+    applyScale(100);
+    syncZoomActions();
+}
+
+void MainWindow::resizeEvent(QResizeEvent *event)
+{
+    QMainWindow::resizeEvent(event);
+    // 只有「适合」模式才需要跟随窗口尺寸；手动缩放保持用户选定的比例。
+    if (m_zoomMode == ZoomMode::Manual || m_nPageCount <= 0)
+        return;
+    if (recomputeFitScale())
+        updatePage();
 }
 
 void MainWindow::gotoPage()
@@ -295,6 +496,12 @@ void MainWindow::updatePageActions()
     ui->actionPrePage->setEnabled(bHasDoc);
     ui->actionNextPage->setEnabled(bHasDoc);
     ui->actionLastPage->setEnabled(bHasDoc);
+    // 缩放类动作同样依赖"有页面"：无文档时算不出任何比例
+    ui->actionZoomIn->setEnabled(bHasDoc);
+    ui->actionZoomOut->setEnabled(bHasDoc);
+    ui->actionFitWidth->setEnabled(bHasDoc);
+    ui->actionFitHeight->setEnabled(bHasDoc);
+    ui->actionActualSize->setEnabled(bHasDoc);
     if (m_lePageNum)
         m_lePageNum->setEnabled(bHasDoc);
 }
@@ -336,6 +543,81 @@ QPixmap MainWindow::makeLoadingPlaceholder(const QSize &size, int page) const
                      tr("正在渲染第 %1 页…").arg(page + 1));
     painter.end();
     return pm;
+}
+
+// 把一页画面描上边框后上屏。
+// 边框画在图像**内侧** 1px（drawRect(0,0,w-1,h-1) 配 1px 画笔正好落在首末像素行/列上），
+// 图像尺寸不变 ⇒ 滚动范围、适合宽度/高度算出的比例、缓存键都不受影响。
+// 注意必须在**上屏时**画，不能画进缓存里的 QImage：缓存是按尺寸复用的，
+// 边框只是显示层的标记，不该污染原始渲染结果。
+void MainWindow::setPagePixmap(const QPixmap &page)
+{
+    if (!m_lbContent)
+        return;
+    if (page.isNull())
+    {
+        m_lbContent->setPixmap(QPixmap());
+        return;
+    }
+
+    QPixmap framed(page.size());
+    framed.fill(Qt::white);
+    QPainter painter(&framed);
+    painter.drawPixmap(0, 0, page);
+    painter.setPen(QPen(kPageFrameColor, 1));
+    painter.drawRect(0, 0, framed.width() - 1, framed.height() - 1);
+    painter.end();
+
+    m_lbContent->setPixmap(framed);
+}
+
+// 状态栏：当前页的页面尺寸（pt / mm / 英寸）+ 实际显示像素 + 缩放比例与模式。
+// 页面尺寸取自 QPdfDocument::pagePointSize()（单位 point，1/72 英寸），是文档自带的真值，
+// 与当前缩放无关；显示像素才是缩放后的结果。两者并列，用户能直接核对"这页到底多大"。
+void MainWindow::updatePageInfo()
+{
+    if (!ui || !ui->statusBar)
+        return;
+
+    if (m_nPageCount <= 0 || m_nCurPage < 0 || m_nCurPage >= m_nPageCount)
+    {
+        ui->statusBar->showMessage(tr("空文档"));
+        return;
+    }
+
+    QString mode;
+    switch (m_zoomMode)
+    {
+    case ZoomMode::FitWidth:  mode = tr("适合宽度"); break;
+    case ZoomMode::FitHeight: mode = tr("适合高度"); break;
+    case ZoomMode::Manual:    mode = tr("手动");     break;
+    }
+
+    QString msg = tr("第 %1 / %2 页").arg(m_nCurPage + 1).arg(m_nPageCount);
+
+    const QSizeF pt = m_doc.pagePointSize(m_nCurPage);
+    if (!pt.isEmpty())
+    {
+        // point -> mm / inch：1 inch = 72 pt = 25.4 mm
+        const qreal mmW = pt.width()  * 25.4 / 72.0;
+        const qreal mmH = pt.height() * 25.4 / 72.0;
+        const qreal inW = pt.width()  / 72.0;
+        const qreal inH = pt.height() / 72.0;
+        msg += tr(" ｜ 页面尺寸 %1 × %2 pt（%3 × %4 mm，%5 × %6 英寸）")
+                   .arg(QString::number(pt.width(),  'f', 1))
+                   .arg(QString::number(pt.height(), 'f', 1))
+                   .arg(QString::number(mmW, 'f', 0))
+                   .arg(QString::number(mmH, 'f', 0))
+                   .arg(QString::number(inW, 'f', 2))
+                   .arg(QString::number(inH, 'f', 2));
+    }
+
+    const QSize px = targetSizeFor(m_nCurPage);
+    if (!px.isEmpty())
+        msg += tr(" ｜ 显示 %1 × %2 px").arg(px.width()).arg(px.height());
+
+    msg += tr(" ｜ 缩放 %1%（%2）").arg(m_nScale).arg(mode);
+    ui->statusBar->showMessage(msg);
 }
 
 // 当前缩放下某页的目标像素尺寸；pagePointSize 无效时返回空 QSize。
@@ -438,9 +720,10 @@ void MainWindow::onPageRendered(int pageNumber, QSize imageSize, const QImage &i
         if (pageNumber == m_nCurPage)
         {
             const QSize target = targetSizeFor(pageNumber);
-            m_lbContent->setPixmap(makeErrorPlaceholder(
+            setPagePixmap(makeErrorPlaceholder(
                 target, tr("第 %1 页渲染失败\n\n文档可能已损坏，或该页内容不受支持。")
                            .arg(pageNumber + 1)));
+            updatePageInfo();
         }
         return;
     }
@@ -458,7 +741,8 @@ void MainWindow::onPageRendered(int pageNumber, QSize imageSize, const QImage &i
     if (pageNumber != m_nCurPage)
         return;
 
-    m_lbContent->setPixmap(QPixmap::fromImage(image));
+    setPagePixmap(QPixmap::fromImage(image));
+    updatePageInfo();
 }
 
 void MainWindow::updatePage()
@@ -474,13 +758,18 @@ void MainWindow::updatePage()
         setLineEditPageNum();
     }
 
+    // 「适合宽度/高度」以当前页尺寸为基准：各页尺寸可能不同，翻页后需重算。
+    // 放在夹紧之后，保证用的是真正要显示的那一页。
+    recomputeFitScale();
+
     const QSize target = targetSizeFor(m_nCurPage);
     if (target.isEmpty())
     {
         qWarning() << "[PluginPdf] 第" << (m_nCurPage + 1) << "页尺寸无效，无法渲染";
-        m_lbContent->setPixmap(makeErrorPlaceholder(
+        setPagePixmap(makeErrorPlaceholder(
             target, tr("第 %1 页渲染失败\n\n文档可能已损坏，或该页内容不受支持。")
                        .arg(m_nCurPage + 1)));
+        updatePageInfo();
         return;
     }
 
@@ -488,18 +777,23 @@ void MainWindow::updatePage()
     const QImage cached = m_cache.take(m_nCurPage, target);
     if (!cached.isNull())
     {
-        m_lbContent->setPixmap(QPixmap::fromImage(cached));
+        setPagePixmap(QPixmap::fromImage(cached));
     }
     else
     {
         // 未命中：先上"正在渲染"占位图，保证页码与画面对应，
         // 渲染完成后由 onPageRendered 替换（见该函数末尾）。
-        m_lbContent->setPixmap(makeLoadingPlaceholder(target, m_nCurPage));
+        setPagePixmap(makeLoadingPlaceholder(target, m_nCurPage));
         requestRender(m_nCurPage);
     }
 
     // 无论当前页是否命中，都把邻近页排进队列：连续翻页时下一页基本命中。
     prefetchAround(m_nCurPage);
+
+    // 页面尺寸/显示像素/缩放模式：每次换页或换比例后都要刷新
+    updatePageInfo();
+    // 翻页可能触发 recomputeFitScale() 改比例，勾选状态跟着走
+    syncZoomActions();
 }
 
 void MainWindow::getLineEditPageNum()

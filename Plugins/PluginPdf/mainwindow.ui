@@ -65,6 +65,9 @@
    <addaction name="actionPrePage"/>
    <addaction name="actionNextPage"/>
    <addaction name="actionLastPage"/>
+   <addaction name="actionFitWidth"/>
+   <addaction name="actionFitHeight"/>
+   <addaction name="actionActualSize"/>
    <addaction name="actionZoomIn"/>
    <addaction name="actionZoomOut"/>
   </widget>
@@ -87,6 +90,39 @@
   <action name="actionLastPage">
    <property name="text">
     <string>尾页</string>
+   </property>
+  </action>
+  <action name="actionFitWidth">
+   <property name="checkable">
+    <bool>true</bool>
+   </property>
+   <property name="text">
+    <string>适合宽度</string>
+   </property>
+   <property name="toolTip">
+    <string>按视图宽度缩放当前页（横向铺满，纵向滚动）</string>
+   </property>
+  </action>
+  <action name="actionFitHeight">
+   <property name="checkable">
+    <bool>true</bool>
+   </property>
+   <property name="text">
+    <string>适合高度</string>
+   </property>
+   <property name="toolTip">
+    <string>按视图高度缩放当前页（纵向铺满，横向滚动）</string>
+   </property>
+  </action>
+  <action name="actionActualSize">
+   <property name="checkable">
+    <bool>true</bool>
+   </property>
+   <property name="text">
+    <string>实际大小</string>
+   </property>
+   <property name="toolTip">
+    <string>按 100% 原始尺寸显示</string>
    </property>
   </action>
   <action name="actionZoomIn">
