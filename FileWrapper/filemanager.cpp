@@ -217,8 +217,22 @@ public:
             QFile f(m_path);
             if (f.open(QIODevice::WriteOnly | QIODevice::NewOnly))
             {
-                f.write(QByteArray::number(qint64(QCoreApplication::applicationPid())));
+                const QByteArray pid = QByteArray::number(qint64(QCoreApplication::applicationPid()));
+                // 必须校验写入结果：写失败（磁盘满等）会留下一个**空锁文件**，
+                // 而 isProcessAliveForLock(0) 因 nPid <= 0 返回 false —— 30 秒后
+                // 这个仍在写入的活锁会被别的实例当成崩溃残留删掉，跨进程写保护失效。
+                // 宁可明确拒绝保存，也不能留下一个保护不了任何人的锁。
+                const qint64 nWritten = f.write(pid);
+                const bool bFlushed = f.flush();
+                const QString sWriteErr = f.errorString();
                 f.close();
+                if (nWritten != qint64(pid.size()) || !bFlushed)
+                {
+                    QFile::remove(m_path);   // 撤掉半成品锁，别让它变成"陈旧锁"
+                    sErr = QObject::tr("无法写入输出锁文件（%1）：%2")
+                               .arg(m_path, sWriteErr.isEmpty() ? QObject::tr("未知错误") : sWriteErr);
+                    return false;
+                }
                 m_locked = true;
                 return true;
             }
@@ -775,7 +789,8 @@ bool FileManager::extractEntryToTempFile(const QString &sDisplayName,
 // 加载 / 卸载 / 状态重置（P1-5 / P1-6）
 // ============================================================
 
-bool FileManager::QLoadMergedFile(QString sFilePath, const FwArc::Meta *pPreParsed)
+bool FileManager::QLoadMergedFile(QString sFilePath, const FwArc::Meta *pPreParsed,
+                                  qint64 nPreParsedMtimeMs)
 {
     // 先在临时结构上做完整解析；任何失败都保持原归档、原视图、原脏状态不变。
     // P1-9：调用方已经 validate 过时直接复用解析结果，避免头部与条目区解析两遍。
@@ -784,10 +799,19 @@ bool FileManager::QLoadMergedFile(QString sFilePath, const FwArc::Meta *pPrePars
     if (pPreParsed != nullptr)
     {
         meta = *pPreParsed;
-        // 预解析结果必须仍对应当前文件（两次调用之间文件可能被改写）
-        if (QFileInfo(sFilePath).size() != qint64(meta.fileSize))
+        // 预解析结果必须仍对应当前文件（两次调用之间文件可能被改写）。
+        // 只比 size 不够：原地改写且长度不变时 size 相同，会用陈旧 meta。
+        const QFileInfo fiNow(sFilePath);
+        if (fiNow.size() != qint64(meta.fileSize))
         {
             setError(QStringLiteral("文件在解析后发生变化，已拒绝加载：%1").arg(sFilePath));
+            return false;
+        }
+        // mtime <= 0 表示调用方没提供（老调用点 / lastModified 无效），只保留 size 校验。
+        if (nPreParsedMtimeMs > 0
+            && fiNow.lastModified().toMSecsSinceEpoch() != nPreParsedMtimeMs)
+        {
+            setError(QStringLiteral("文件在解析后被改写，已拒绝加载：%1").arg(sFilePath));
             return false;
         }
     }
@@ -949,6 +973,11 @@ void FileManager::addFiles(const QVector<QString> &vtNewFiles)
         m_vtFileInfos.append(info);
         m_mapFileInfos[fp] = info;
         m_setPendingFiles.insert(fp);
+        // 规范化键必须随 append 一起更新：同一批 vtNewFiles 里可能混入同一文件的
+        // 两种写法（C:/a/x.txt 与 c:/A/X.TXT）。上面的 m_mapFileInfos.contains(fp)
+        // 是原始字符串精确匹配，拦不住它们；setExistingKeys 不更新就会重复入列，
+        // 直到保存时才报「路径冲突」。
+        setExistingKeys.insert(addKey(fp));
         bChanged = true;
     }
     if (bChanged) m_bDirty = true;
@@ -1093,6 +1122,12 @@ bool FileManager::writeArchiveHeader(QFile &fOut, const QVector<FILEINFO> &infos
                           ? pStoredPaths->at(i)
                           : FwArc::makeRelative(fi.sFilePath, sRoot);
         rel = FwArc::sanitizeRelativePath(rel);
+        // 防御性兜底：净化结果必须能通过加载端校验。宁可本次写入失败，
+        // 也不能产出一个自己无法再打开的归档（路径规则漂移回归）。
+        QString pathWhy;
+        if (!FwArc::isSafeRelativePath(rel, &pathWhy))
+            return fail(QStringLiteral("条目路径无法安全化: %1（%2）")
+                           .arg(fi.sFilePath).arg(pathWhy));
         const QByteArray rb = rel.toUtf8();
         if (rb.size() > int(FwArc::MAX_PATH_LEN))
             return fail(QStringLiteral("条目路径过长: %1").arg(fi.sFilePath));
@@ -1251,13 +1286,16 @@ bool FileManager::streamCopy(QFile &fSrc, qint64 srcPos, qint64 len, QFile &fDst
             emit progressChanged(copiedTotal, totalBytes,
                 QStringLiteral("%1  (%2 / %3)")
                     .arg(sStatusPrefix, FwArc::formatSize(copiedTotal), FwArc::formatSize(totalBytes)));
-            // 限频泵事件：仍能让进度框刷新/响应取消，但不再每 1 MB 就给
-            // 重入窗口一次机会（P1-1 的根因已由独占句柄消除，这里进一步收窄）。
-            if (pumpTimer.elapsed() >= kProgressPumpIntervalMs)
-            {
-                pumpTimer.restart();
-                QApplication::processEvents();
-            }
+        }
+        // 限频泵事件：必须放在 pct 分支**外面**。
+        // 放进分支里等于「进度百分比没变就一次都不泵」—— 大文件的头 1% 期间
+        // （11G 归档的前 110MB）界面完全不响应、取消按钮点不动，
+        // kProgressPumpIntervalMs 这个限频也就形同虚设。
+        // 放在外面仍按 100ms 限频，重入窗口与原设计一致。
+        if (pumpTimer.elapsed() >= kProgressPumpIntervalMs)
+        {
+            pumpTimer.restart();
+            QApplication::processEvents();
         }
     }
     return true;
@@ -2325,11 +2363,12 @@ void FileManager::QSplitFiles(QString sInputFile, bool bIsSaveAsOldPath, QString
                     tr("正在分割: %1\n  (%2 / %3)")
                        .arg(QFileInfo(sOutFinal).absoluteFilePath(), FwArc::formatSize(copiedTotal),
                             FwArc::formatSize(totalBytes)));
-                if (splitPump.elapsed() >= kProgressPumpIntervalMs)
-                {
-                    splitPump.restart();
-                    QApplication::processEvents();
-                }
+            }
+            // 泵点同样必须放在 pct 分支外面（理由同 streamCopy）。
+            if (splitPump.elapsed() >= kProgressPumpIntervalMs)
+            {
+                splitPump.restart();
+                QApplication::processEvents();
             }
         }
         fOut.close();
@@ -2576,6 +2615,15 @@ void FileManager::outputFile(QString sFilePath, QString sOutputDir)
     bool bOpened = false;
     QString sCandidate = sOut;
     bool bRenamed = false;
+    // 目录/基名/扩展名必须在循环**外**固定：原来每轮都从当前 sCandidate 取
+    // completeBaseName()，序号会一层层叠上去 —— file.txt -> file (1).txt ->
+    // file (1) (2).txt -> file (1) (2) (3).txt，名字越来越长直到撞 255 段上限。
+    // 与 chooseOutputPath() 保持一致：固定 base + 递增序号。
+    const QFileInfo tOut(sOut);
+    const QString sOutDir = tOut.absolutePath();
+    const QString sOutBase = tOut.completeBaseName();
+    const QString sOutExt = tOut.suffix().isEmpty()
+                                ? QString() : QStringLiteral(".") + tOut.suffix();
     for (int attempt = 0; attempt < 1000 && !bOpened; ++attempt)
     {
         fOut.setFileName(sCandidate);
@@ -2586,12 +2634,9 @@ void FileManager::outputFile(QString sFilePath, QString sOutputDir)
         }
         if (!QFileInfo::exists(sCandidate))
             break;   // 不是“已存在”（权限/路径错误），直接报错
-        const QFileInfo t(sCandidate);
-        const QString sSuffix = t.suffix().isEmpty()
-                                    ? QString() : QStringLiteral(".") + t.suffix();
-        sCandidate = t.absolutePath() + QStringLiteral("/") + t.completeBaseName()
+        sCandidate = sOutDir + QStringLiteral("/") + sOutBase
                      + QStringLiteral(" (") + QString::number(attempt + 1) + QStringLiteral(")")
-                     + sSuffix;
+                     + sOutExt;
         bRenamed = true;
     }
     if (!bOpened)
@@ -2681,6 +2726,12 @@ bool FileManager::verifyArchive(QString *psReport)
     buf.resize(int(kCopyChunk));
     int nBad = 0;
     QStringList badList;
+    // 与 streamCopy/QSplitFiles 统一：按时间限频泵事件。
+    // 原来每 1 MB chunk 无条件 processEvents()，11G 归档要跑 11264 次事件循环，
+    // 重入窗口放大同样倍数（f 是本操作独占句柄，重入不会错位读取，
+    // 但性能损耗与三处策略不一致是实打实的）。
+    QElapsedTimer verifyPump;
+    verifyPump.start();
 
     // 报告里的条目标识一律用「归档内路径」（displayPath，与应用内「属性」显示的一致）：
     // 只写文件名时，归档里两个同名 report.docx 会让用户无法判断是哪一条。
@@ -2713,7 +2764,11 @@ bool FileManager::verifyArchive(QString *psReport)
                 tr("正在校验: %1  (%2 / %3)")
                    .arg(QFileInfo(e.displayPath).fileName(),
                         FwArc::formatSize(copiedTotal), FwArc::formatSize(totalBytes)));
-            QApplication::processEvents();
+            if (verifyPump.elapsed() >= kProgressPumpIntervalMs)
+            {
+                verifyPump.restart();
+                QApplication::processEvents();
+            }
         }
         if (done != qint64(e.size) || c.value() != e.contentCrc)
         {

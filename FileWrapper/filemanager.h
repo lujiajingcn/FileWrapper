@@ -38,7 +38,10 @@ public:
     // 失败时保留原有归档、视图数据与脏标记不变（P1-6）
     // pPreParsed 非空时直接使用调用方已经完成的解析结果，避免「先 validate 再 load」
     // 对头部与条目区重复解析两遍（P1-9）。调用方必须保证该结果来自同一文件。
-    bool QLoadMergedFile(QString sFilePath, const FwArc::Meta *pPreParsed = nullptr);
+    // nPreParsedMtimeMs 是校验**开始前**取的文件 mtime（毫秒，<=0 表示未提供）：
+    // 只比 size 拦不住「原地改写且长度不变」，必须连 mtime 一起比。
+    bool QLoadMergedFile(QString sFilePath, const FwArc::Meta *pPreParsed = nullptr,
+                         qint64 nPreParsedMtimeMs = -1);
     void unLoadMergedFile();
 
     // C2：直接读出条目内容（不经过 new char[] + delete[] 的中转）。

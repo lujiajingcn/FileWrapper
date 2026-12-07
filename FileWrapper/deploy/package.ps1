@@ -13,8 +13,11 @@
 #        -BuildDir <...\build-...\FileWrapper\debug> -OutDir <target dir> `
 #        [-QtBin <qt bin dir>] [-Overwrite]
 #
-#   OutDir is cleared only when it is an empty directory, a directory created
-#   by this script (marked .filewrapper-package), or when -Overwrite is given.
+#   OutDir is cleared only when it is an empty directory or a directory created
+#   by this script (marked .filewrapper-package).  A non-empty directory without
+#   the marker is always refused, -Overwrite included (kept for compatibility but
+#   it no longer bypasses the marker check: recursively deleting an arbitrary
+#   non-empty directory is not recoverable).
 #   It is refused when it equals / is an ancestor of BuildDir or the repo root.
 #
 #   Exit code: 0 = packaged, 1 = bad invocation / windeployqt failure.
@@ -74,8 +77,15 @@ foreach ($protected in @($buildFull, $repoRoot)) {
 if (Test-Path -LiteralPath $OutDir) {
     $existing = @(Get-ChildItem -LiteralPath $OutDir -Force)
     $marker = Join-Path $OutDir '.filewrapper-package'
-    if ($existing.Count -gt 0 -and -not (Test-Path -LiteralPath $marker) -and -not $Overwrite) {
-        Fail "OutDir is not empty and was not created by this script: $OutDir (pass -Overwrite to replace it)"
+    # -Overwrite **不再**绕过 marker 检查：它原本允许递归删除任意非空目录，
+    # 手滑传错一个路径就是不可逆的数据丢失（仓库内外、盘根、构建目录都有保护，
+    # 但任意其他非空目录不在保护范围内）。
+    # 现在：非空目录必须带 marker 才删；无 marker 一律拒绝并要求手动清理 ——
+    # 宁可多一步，也不做不可逆的误删。
+    if ($existing.Count -gt 0 -and -not (Test-Path -LiteralPath $marker)) {
+        Fail ("OutDir is not empty and was not created by this script: $OutDir`n" +
+              "Refusing to recursively delete a directory without the '.filewrapper-package' marker.`n" +
+              "Delete it manually if you are sure it is safe.")
     }
     Remove-Item -LiteralPath $OutDir -Recurse -Force
 }

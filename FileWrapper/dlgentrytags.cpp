@@ -29,6 +29,23 @@ QStringList splitTagInput(const QString &sText)
     return s.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
 }
 
+// 已勾选的候选数。
+// MAX_TAGS 是**单个文件**的标记上限，必须按「已勾选数」判断，不能按候选池总数：
+// 候选池 = 当前标记 ∪ 归档内全部标记（FileManager::allTags()），而 allTags() 遍历
+// 所有文件且无总量上限（N 个文件 × 32）。归档里累计几十个不同标记很常见，用
+// m_pList->count() 会让「添加」对任何文件都恒被拦，并误报「一个文件最多 32 个标记」。
+int checkedCount(const QListWidget *pList)
+{
+    int n = 0;
+    for (int i = 0; i < pList->count(); ++i)
+    {
+        const QListWidgetItem *pItem = pList->item(i);
+        if (pItem != nullptr && pItem->checkState() == Qt::Checked)
+            ++n;
+    }
+    return n;
+}
+
 } // namespace
 
 DlgEntryTags::DlgEntryTags(const QString &sFileName, const QStringList &knownTags,
@@ -149,28 +166,40 @@ void DlgEntryTags::addTypedTags()
         return;
     }
 
+    bool bWarned = false;
     for (const QString &sTag : newTags)
     {
-        bool bExists = false;
+        QListWidgetItem *pHit = nullptr;
         for (int i = 0; i < m_pList->count(); ++i)
         {
             QListWidgetItem *pItem = m_pList->item(i);
             if (pItem != nullptr && pItem->text().compare(sTag, Qt::CaseInsensitive) == 0)
             {
-                pItem->setCheckState(Qt::Checked);
-                bExists = true;
+                pHit = pItem;
                 break;
             }
         }
-        if (bExists)
-            continue;
-        if (m_pList->count() >= int(FwArc::MAX_TAGS))
+
+        // 勾已有候选和加新候选都必须受单文件上限约束 —— 原实现只在「加新候选」
+        // 分支查上限，勾已有候选直接 setChecked，等于留了个绕过口。
+        if (pHit != nullptr && pHit->checkState() == Qt::Checked)
+            continue;   // 已经勾着，无需处理
+
+        if (checkedCount(m_pList) >= int(FwArc::MAX_TAGS))
         {
-            QMessageBox::warning(this, tr("标记过多"),
-                                 tr("一个文件最多 %1 个标记。").arg(int(FwArc::MAX_TAGS)));
+            if (!bWarned)
+            {
+                QMessageBox::warning(this, tr("标记过多"),
+                                     tr("一个文件最多 %1 个标记。").arg(int(FwArc::MAX_TAGS)));
+                bWarned = true;
+            }
             break;
         }
-        addCandidate(sTag, true);
+
+        if (pHit != nullptr)
+            pHit->setCheckState(Qt::Checked);
+        else
+            addCandidate(sTag, true);
     }
     m_pEdit->clear();
 }

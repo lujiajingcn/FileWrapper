@@ -699,8 +699,14 @@ void MainWindow::onPageRendered(int pageNumber, QSize imageSize, const QImage &i
     if (m_nPageCount <= 0 || pageNumber < 0 || pageNumber >= m_nPageCount)
         return;
 
-    // 从 pending 移除：无论是否过期，这个请求都结束了
-    m_pending.remove(pageNumber);
+    // 从 pending 移除：无论是否过期，这个请求都结束了。
+    // **必须核对 requestId，不能按页码无条件 remove**：缩放/清屏走
+    // invalidateRenders() 时会清空 pending，同一页随后按新尺寸重新提交并写入
+    // pending[page] = 新 reqId；这时旧请求的过期回调到达，按页码 remove 就会把
+    // 新请求的 pending 删掉 —— requestRender 的「已在途」去重失效，重复提交渲染。
+    // （画面正确性仍由下面按 requestId 的 epoch 校验保护，这里修的是去重与冗余渲染。）
+    if (m_pending.value(pageNumber) == requestId)
+        m_pending.remove(pageNumber);
 
     // epoch 比对：请求提交时记下的 epoch 与当前不一致 → 这是在途的旧请求，丢弃。
     //

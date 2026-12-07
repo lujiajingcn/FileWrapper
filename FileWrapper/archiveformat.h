@@ -362,9 +362,23 @@ inline QString sanitizeRelativePath(QString rel)
         for (int i = 0; i < illegal.size(); ++i) seg.replace(illegal.at(i), '_');
         for (int i = 0; i < seg.size(); ++i)
             if (seg.at(i).unicode() < 32) seg[i] = '_';
+        // 必须与 isSafePathSegment 逐条对齐：每一段都避开保留设备名、去掉尾随
+        // 点/空格、超长段截断。旧实现只处理最后一段，中间目录叫 CON/COM1 或段名
+        // 带尾随点时，写入端放行而加载端 isSafeRelativePath 拒绝整个归档。
+        //
+        // **顺序不能调换**：保留设备名的修正（prepend '_'）会让段长 +1，所以必须
+        // 放在截断**之后**，否则 255 长度的 "CON.<…>" 会被加成 256 段，
+        // 净化结果反而不通过加载端校验（实测：_CON.aaa… 报「路径段过长」）。
+        if (isReservedDeviceName(seg)) seg.prepend('_');
+        while (seg.endsWith(QLatin1Char('.')) || seg.endsWith(QLatin1Char(' ')))
+            seg.chop(1);
+        if (seg.size() > 255) seg.truncate(255);
+        // 截断可能重新露出尾随点/空格（"a…a." 截到 255 恰好落在点上），再收一次。
+        while (seg.endsWith(QLatin1Char('.')) || seg.endsWith(QLatin1Char(' ')))
+            seg.chop(1);
+        if (seg.isEmpty()) seg = QStringLiteral("_");
     }
     if (segs.isEmpty()) segs << QStringLiteral("unnamed.bin");
-    if (isReservedDeviceName(segs.last())) segs.last().prepend('_');
     return segs.join('/');
 }
 

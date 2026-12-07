@@ -371,6 +371,12 @@ private:
         QWaitCondition idle;
         int inFlight = 0;
         std::atomic<bool> cancelRequested{false};   // 保存/析构要求尽快中止
+        // 取消请求的代号：每次 waitForMappedCrc 递增一次。任务启动时快照当时的代号，
+        // 只在「自己启动**之后**又来了新的取消请求」时才退出。
+        // 这样 waitForMappedCrc 超时返回后新发起的任务不会被之前那次取消误杀，
+        // 而旧任务仍能被正常取消（原来靠每次 store(false) 复位，会把刚请求的
+        // 取消撤销掉 —— 旧任务继续读完整个内容区，取消机制对它失效）。
+        std::atomic<quint64> cancelGeneration{0};
     };
     QSharedPointer<MappedCrcGate> m_crcGate = QSharedPointer<MappedCrcGate>::create();
     quint64 m_nArchiveEpoch = 0;   // 归档切换代数：过期校验结果不再写回新归档
@@ -400,6 +406,7 @@ private:
     bool                     m_bScanningFiles = false;      // 合并前的目录扫描进行中（禁止关闭窗口）
     QString                  m_sSelectedPathBeforeSort;  // 点列头排序前选中的文件
     QHash<QString, QString>  m_mapTempCache;    // 条目标识 -> 临时文件，重复打开时复用
+    QHash<QString, qint64>   m_mapTempMtime;    // 条目标识 -> 副本写出后的 mtime(ms)，命中时一并校验
     QStringList              m_listTempOrder;   // 创建顺序，用于上限淘汰
     quint64                  m_uTempSerial = 0; // 单调递增，保证临时文件名不重复
 

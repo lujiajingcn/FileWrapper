@@ -739,6 +739,7 @@ void MainWindow::discardTempCache()
     if (!m_setStopUnsafe.isEmpty() || !m_vtDeferredInstances.isEmpty())
     {
         m_mapTempCache.clear();
+        m_mapTempMtime.clear();
         m_listTempOrder.clear();
         qWarning() << "[TempCache] 有停播未确认的插件实例，保留临时副本不删除";
         return;
@@ -747,6 +748,7 @@ void MainWindow::discardTempCache()
         QFile::remove(p);
     m_setTempFiles.clear();
     m_mapTempCache.clear();
+    m_mapTempMtime.clear();
     m_listTempOrder.clear();
 }
 
@@ -2066,15 +2068,36 @@ bool MainWindow::extractToTempFile(const FILEINFO &info, QString &sOutPath, QStr
     const QString key = cacheKeyOf(info);
     // 同一条目重复打开时复用已抽取的副本，避免为 10 GB 条目反复复制几十 GB
     auto cached = m_mapTempCache.constFind(key);
-    if (cached != m_mapTempCache.constEnd()
-        && QFileInfo::exists(cached.value())
-        && QFileInfo(cached.value()).size() == info.nFileLen)
+    if (cached != m_mapTempCache.constEnd())
     {
-        sOutPath = cached.value();
-        // P1-8：命中后移到队尾，让淘汰顺序是真正的 LRU 而不是 FIFO
-        m_listTempOrder.removeAll(sOutPath);
-        m_listTempOrder.append(sOutPath);
-        return true;
+        // 命中必须同时校验 exists + size + mtime。
+        // 缓存键已含 sFilePath|nFileLen|nContentPositon，覆盖了「归档重写」这类主要
+        // 失效场景；剩下的风险是临时副本被外部改动且大小不变（覆盖写回原长度），
+        // 只比 size 会把被改过的副本当成有效缓存继续用。
+        const QFileInfo fiCached(cached.value());
+        const qint64 nCachedMtime = m_mapTempMtime.value(key, -1);
+        const bool bMtimeOk = (nCachedMtime <= 0)
+                              || fiCached.lastModified().toMSecsSinceEpoch() == nCachedMtime;
+        if (fiCached.exists() && fiCached.size() == info.nFileLen && bMtimeOk)
+        {
+            sOutPath = cached.value();
+            // P1-8：命中后移到队尾，让淘汰顺序是真正的 LRU 而不是 FIFO
+            m_listTempOrder.removeAll(sOutPath);
+            m_listTempOrder.append(sOutPath);
+            return true;
+        }
+        // 校验不过：丢弃这条陈旧记录，走重新抽取（下面会用新副本覆盖同一个 key）。
+        // **必须把旧路径从 m_listTempOrder / m_mapTempCache 里摘掉**：淘汰循环是
+        // 「按路径反查 key」来判定 pin 的，旧路径留在 m_listTempOrder 里就再也反查
+        // 不到 key（m_mapTempCache[key] 已被新副本覆盖），pin 保护直接失效 ——
+        // 仍持有旧路径的活动标签页，其副本会被当成无主文件删掉。
+        // 旧文件本身**不删**（可能仍被插件读取），只从 LRU 顺序里摘掉，
+        // 让它留在 m_setTempFiles 里等 discardTempCache()/进程退出时清理。
+        const QString sStale = cached.value();
+        qWarning() << "[TempCache] 缓存副本校验失败，重新抽取:" << sStale;
+        m_listTempOrder.removeAll(sStale);
+        m_mapTempCache.remove(key);
+        m_mapTempMtime.remove(key);
     }
 
     // B4：写临时副本前先看磁盘余量（预留 64 MiB 给其他临时文件与碎片）。
@@ -2102,40 +2125,55 @@ bool MainWindow::extractToTempFile(const FILEINFO &info, QString &sOutPath, QStr
     // 上限淘汰：最多保留 8 个临时副本。P1-8：**活动标签页仍在引用的路径不得淘汰**
     // （接口契约是 path 在本次会话内一直有效；插件可能在后台线程继续读它）。
     static const int kMaxTempFiles = 8;
-    QSet<QString> pinnedKeys;
-    for (const TabDoc &doc : m_vTabDocs)
-        if (doc.hasFile)
-            pinnedKeys.insert(cacheKeyOf(doc.info));
-
-    while (m_listTempOrder.size() >= kMaxTempFiles)
+    // 停播未确认的实例（m_setStopUnsafe）与已转入延期清理的实例
+    // （m_vtDeferredInstances）仍可能按路径读临时副本 —— 必须与 discardTempCache()
+    // 保持**完全一致**的保护：这两类实例存在时一个都不淘汰，允许暂时超过上限。
+    // 此前只有 discardTempCache 有这道保护，LRU 淘汰路径漏了，属于保护策略不一致。
+    if (!m_setStopUnsafe.isEmpty() || !m_vtDeferredInstances.isEmpty())
     {
-        QString victim;
-        for (const QString &cand : m_listTempOrder)
-        {
-            QString candKey;
-            for (auto it = m_mapTempCache.constBegin(); it != m_mapTempCache.constEnd(); ++it)
-            {
-                if (it.value() == cand) { candKey = it.key(); break; }
-            }
-            if (!pinnedKeys.contains(candKey)) { victim = cand; break; }
-        }
-        if (victim.isEmpty())
-            break;   // 全部被活动标签页引用：允许暂时超过上限，绝不删活动文件
+        qWarning() << "[TempCache] 有停播未确认的插件实例，本次跳过上限淘汰";
+    }
+    else
+    {
+        QSet<QString> pinnedKeys;
+        for (const TabDoc &doc : m_vTabDocs)
+            if (doc.hasFile)
+                pinnedKeys.insert(cacheKeyOf(doc.info));
 
-        m_listTempOrder.removeAll(victim);
-        if (QFile::remove(victim) || !QFileInfo::exists(victim))
+        while (m_listTempOrder.size() >= kMaxTempFiles)
         {
-            m_setTempFiles.remove(victim);
-            for (auto it = m_mapTempCache.begin(); it != m_mapTempCache.end(); )
+            QString victim;
+            for (const QString &cand : m_listTempOrder)
             {
-                if (it.value() == victim) it = m_mapTempCache.erase(it);
-                else ++it;
+                QString candKey;
+                for (auto it = m_mapTempCache.constBegin(); it != m_mapTempCache.constEnd(); ++it)
+                {
+                    if (it.value() == cand) { candKey = it.key(); break; }
+                }
+                if (!pinnedKeys.contains(candKey)) { victim = cand; break; }
             }
-        }
-        else
-        {
-            // 删除失败说明仍被插件占用：保留在 m_setTempFiles 里，等析构再清理
-            qWarning() << "[TempCache] 临时文件仍被占用，保留到进程退出:" << victim;
+            if (victim.isEmpty())
+                break;   // 全部被活动标签页引用：允许暂时超过上限，绝不删活动文件
+
+            m_listTempOrder.removeAll(victim);
+            if (QFile::remove(victim) || !QFileInfo::exists(victim))
+            {
+                m_setTempFiles.remove(victim);
+                for (auto it = m_mapTempCache.begin(); it != m_mapTempCache.end(); )
+                {
+                    if (it.value() == victim)
+                    {
+                        m_mapTempMtime.remove(it.key());
+                        it = m_mapTempCache.erase(it);
+                    }
+                    else ++it;
+                }
+            }
+            else
+            {
+                // 删除失败说明仍被插件占用：保留在 m_setTempFiles 里，等析构再清理
+                qWarning() << "[TempCache] 临时文件仍被占用，保留到进程退出:" << victim;
+            }
         }
     }
 
@@ -2151,6 +2189,8 @@ bool MainWindow::extractToTempFile(const FILEINFO &info, QString &sOutPath, QStr
         return false;
     m_setTempFiles.insert(sOutPath);
     m_mapTempCache.insert(key, sOutPath);
+    // 记下副本写出后的 mtime：命中时与之一并比对，识别「被外部改动且大小不变」。
+    m_mapTempMtime.insert(key, QFileInfo(sOutPath).lastModified().toMSecsSinceEpoch());
     m_listTempOrder.append(sOutPath);
     return true;
 }
@@ -2379,15 +2419,21 @@ void MainWindow::checkMappedCrcAsync(const QString &sCrcKey, const QString &sPat
     const QString sArchive = m_fileManager->archivePath();
     const quint64 nEpoch = m_nArchiveEpoch;
     const QSharedPointer<MappedCrcGate> gate = m_crcGate;
-    gate->cancelRequested.store(false, std::memory_order_relaxed);
+    // 不再 store(false) 复位取消标志：改为快照「取消代号」。
+    // 复位会把 waitForMappedCrc 刚发出的取消撤销掉（旧任务继续读完整个内容区）；
+    // 而若不复位又会让后发起的任务一进循环就看到 cancelRequested==true 被误杀。
+    // 代号方案两头都兼顾：旧任务看到代号变化 → 取消；新任务代号未变 → 照常跑完。
+    quint64 nMyCancelGen = 0;
     {
         QMutexLocker locker(&gate->mutex);
+        nMyCancelGen = gate->cancelGeneration.load(std::memory_order_relaxed);
         ++gate->inFlight;
     }
     QPointer<MainWindow> self(this);
     try
     {
-        std::thread([self, gate, sArchive, sCrcKey, sPath, nPosition, nLen, nExpected, nEpoch]() {
+        std::thread([self, gate, sArchive, sCrcKey, sPath, nPosition, nLen, nExpected, nEpoch,
+                     nMyCancelGen]() {
             bool bOk = false;
             bool bReadOk = false;
             bool bCancelled = false;
@@ -2404,7 +2450,10 @@ void MainWindow::checkMappedCrcAsync(const QString &sCrcKey, const QString &sPat
                     {
                         // 保存需要"归档句柄已关闭"，不需要校验结论：主线程等待时置位，
                         // 这里最多再读一个块就退出，避免 GUI 被整段读取卡住。
-                        if (gate->cancelRequested.load(std::memory_order_relaxed))
+                        // 代号必须一起比：只在自己启动之后才响应新的取消请求，
+                        // 否则会被上一轮 waitForMappedCrc 留下的标志误杀。
+                        if (gate->cancelRequested.load(std::memory_order_relaxed)
+                            && gate->cancelGeneration.load(std::memory_order_relaxed) != nMyCancelGen)
                         {
                             bCancelled = true;
                             bReadOk = false;
@@ -2470,6 +2519,8 @@ bool MainWindow::waitForMappedCrc(int nTimeoutMs)
 {
     const QSharedPointer<MappedCrcGate> gate = m_crcGate;
     // 先请求取消：保存只需要归档句柄关闭，等整段 CRC 读完只会让 GUI 无谓冻结。
+    // 递增代号，让「本次取消」只对启动早于它的任务生效。
+    gate->cancelGeneration.fetch_add(1, std::memory_order_relaxed);
     gate->cancelRequested.store(true, std::memory_order_relaxed);
     QElapsedTimer timer;
     timer.start();
@@ -3193,6 +3244,9 @@ void MainWindow::on_actionLoadFile_triggered()
 void MainWindow::loadArchiveFile(const QString &sFileName)
 {
     // P1-9：校验与加载共用同一次解析结果（旧实现各 parse 一次头部+条目区）
+    // mtime 必须在校验**开始前**取：QLoadMergedFile 复用解析结果时要比对它，
+    // 只比 size 拦不住「校验期间文件被原地改写且长度不变」。
+    const qint64 nMtimeBefore = QFileInfo(sFileName).lastModified().toMSecsSinceEpoch();
     FwArc::Meta preParsed;
     QString sErr;
     if (!m_fileManager->validateMergedFile(sFileName, &preParsed, &sErr))
@@ -3202,7 +3256,7 @@ void MainWindow::loadArchiveFile(const QString &sFileName)
         return;
     }
 
-    if (!m_fileManager->QLoadMergedFile(sFileName, &preParsed))
+    if (!m_fileManager->QLoadMergedFile(sFileName, &preParsed, nMtimeBefore))
     {
         QMessageBox::critical(this, QStringLiteral("加载失败"),
             QStringLiteral("归档解析失败，原有归档保持不变。\n%1")

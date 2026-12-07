@@ -105,13 +105,71 @@ jobs:
           mkdir -p release/plugins
           cp -a ../ci/FileWrapper/release/plugins/. release/plugins/
           export QT_QPA_PLATFORM=offscreen
+          # 退出码是唯一权威：plugin_tests 以 `return g_fail == 0 ? 0 : 1` 结束。
+          # 不能用 `|| true` 吞掉 —— RESULT: 行无论多少 FAIL 都会写出，只 grep 它
+          # 「存在」会让测试全红也照样绿灯（质量门禁直接失效）。
+          set +e
           ./release/plugin_tests \
             ../../tests/fixtures \
             ../ci/FileWrapper/release/plugins \
             ./plugin_tests.log \
-            --integrate || true
+            --integrate
+          tests_exit=$?
+          set -e
           echo "---- RESULT ----"
           grep -E '^RESULT:' plugin_tests.log || { echo "NO RESULT LINE"; exit 1; }
+          if [ "$tests_exit" -ne 0 ]; then
+            echo "plugin_tests 退出码 $tests_exit：有断言失败，CI 判定不通过" >&2
+            exit 1
+          fi
+
+      # ---- Linux：PluginPdf 独立测试 ----
+      # test_cache.pro / test_e2e.pro 此前不在任何构建入口里（不在 FileWrapper.pro、
+      # 任何 .pri、任何 runner 脚本），只能手工 qmake && make —— PdfPageCache 单测与
+      # 异步渲染端到端测试从不自动运行，等于这块最新最复杂的代码零自动化门禁。
+      - name: Build and run PluginPdf tests (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -e
+          export QT_QPA_PLATFORM=offscreen
+          mkdir -p build/ci-pdftest
+          cd build/ci-pdftest
+
+          # --- test_cache：纯逻辑单测，无素材/无显示依赖，必须全绿 ---
+          qmake ../../Plugins/PluginPdf/test/test_cache.pro "CONFIG+=release"
+          make -j"$(nproc)"
+          set +e
+          ./test_cache
+          cache_exit=$?
+          set -e
+          if [ "$cache_exit" -ne 0 ]; then
+            echo "test_cache 退出码 $cache_exit：PdfPageCache 单测失败" >&2
+            exit 1
+          fi
+
+          # --- test_e2e：需要真实 PDF 素材（FW_PDF_FILE / FW_PDF_FILE2）。
+          #     仓库里没有任何 PDF 素材（test_e2e 设计为用开发者本地的大 PDF 实测，
+          #     换文档用例还要求 A 是 476 页），所以这里**只保证能编译链接** ——
+          #     避免测试代码随 PluginPdf 演进悄悄腐烂成编不过的僵尸。
+          #     素材齐备时按退出码判定（0=全过，1=有失败，2=前置条件不满足）。
+          mkdir -p e2e && cd e2e
+          qmake ../../../Plugins/PluginPdf/test/test_e2e.pro "CONFIG+=release"
+          make -j"$(nproc)"
+          cd ..
+          if [ -z "${FW_PDF_FILE:-}" ]; then
+            echo "[SKIP] test_e2e：未提供 FW_PDF_FILE（仓库无 PDF 素材），本次仅验证编译通过"
+          else
+            export FW_PDF_DLL="$GITHUB_WORKSPACE/build/ci/FileWrapper/release/plugins/PluginPdf.so"
+            set +e
+            ./e2e/test_e2e
+            e2e_exit=$?
+            set -e
+            if [ "$e2e_exit" -ne 0 ]; then
+              echo "test_e2e 退出码 $e2e_exit" >&2
+              exit 1
+            fi
+          fi
 
       - name: Upload test log
         if: runner.os == 'Linux' && always()

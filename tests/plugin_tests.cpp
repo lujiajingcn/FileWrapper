@@ -1390,7 +1390,9 @@ static void verifyOtherViewers(const QString &work)
     }
 
     // V13: PluginMedia —— Stop/EOF 后按钮可重播；失败文件复位界面（V-01/V-03）
-    if (want("V13"))
+    // 组内有 8 条 report（部分在条件分支里，条件不满足时只 note 不 report），
+    // 声明 8 让 want() 跳过本组时按实际断言数计 SKIP。
+    if (want("V13", 8))
     {
         QPluginLoader loader(sPluginDir + QStringLiteral("/PluginMedia.dll"));
         PluginInterface *templ = qobject_cast<PluginInterface *>(loader.instance());
@@ -3851,6 +3853,39 @@ static void verifyAudit2026Fixes(const QString &work, const QString &scratchDir)
                QStringLiteral("AUDIT-P1-11: path segments reject dots/spaces/device/long names"));
     }
 
+    // ---- A2b: 写入端净化结果必须能通过加载端校验（规则漂移回归）----
+    {
+        const auto safeAfterSanitize = [](const QString &in) {
+            const QString out = FwArc::sanitizeRelativePath(in);
+            QString why;
+            return FwArc::isSafeRelativePath(out, &why);
+        };
+        const bool bMidDevice  = safeAfterSanitize(QStringLiteral("CON/x.txt"));
+        const bool bLastDevice = safeAfterSanitize(QStringLiteral("dir/COM1.txt"));
+        const bool bTrailingDot = safeAfterSanitize(QStringLiteral("dir/file."));
+        const bool bTrailingSpace = safeAfterSanitize(QStringLiteral("dir/dir /file.txt"));
+        const bool bLongSeg = safeAfterSanitize(QString(260, QLatin1Char('a'))
+                                                + QStringLiteral("/x.txt"));
+        const bool bDots = safeAfterSanitize(QStringLiteral("../dir/./x.txt"));
+        const bool bGood = safeAfterSanitize(QStringLiteral("dir/sub/file.txt"));
+        // 保留名修正（prepend '_'）会让段长 +1：255 长度的 "CON.<…>" 若先截断
+        // 再 prepend 就变成 256 段，反而不通过加载端校验。必须先 prepend 后截断。
+        const bool bDevPrependOver255 = safeAfterSanitize(
+            QStringLiteral("CON.") + QString(251, QLatin1Char('a')));
+        const bool bDevPrependOver255b = safeAfterSanitize(
+            QStringLiteral("COM1.") + QString(250, QLatin1Char('a')));
+        // 截断后可能重新露出尾随点/空格，必须再收一次。
+        const bool bTruncTrailingDot = safeAfterSanitize(
+            QString(300, QLatin1Char('a')) + QStringLiteral("..."));
+        const bool bTruncTrailingSpace = safeAfterSanitize(
+            QString(300, QLatin1Char('a')) + QStringLiteral("   "));
+        report(bMidDevice && bLastDevice && bTrailingDot && bTrailingSpace
+               && bLongSeg && bDots && bGood
+               && bDevPrependOver255 && bDevPrependOver255b
+               && bTruncTrailingDot && bTruncTrailingSpace,
+               QStringLiteral("AUDIT-P1-11b: sanitize output always passes isSafeRelativePath"));
+    }
+
     // ---- A3: 合并不得删除输入/无关的固定辅助名文件（P0-1）----
     {
         const QString out = scratchDir + QStringLiteral("/audit_fixed_aux.dat");
@@ -4338,8 +4373,14 @@ int main(int argc, char **argv)
     }
     else
     {
-        g_skipped += 16;   // V1..V14 共 16 条 report
-        note(QStringLiteral("[SKIP] whole V group skipped by FW_SKIP_VIEWER_SMOKE (16 assertions)"));
+        // V 组共 15 组 want()：V1(1) V2(1) V3(1) V4(1) V5(1) V6(3) V15(3) V7(1)
+        // V8(2) V9(1) V10(1) V11(1) V12(1) V13(8) V14(1) = 27 条断言。
+        // 原来硬编码 16（注释还写「V1..V14」），既漏了 V15 组也没算 V13 的 8 条，
+        // 与 want() 的「按断言数计 SKIP」口径不一致，SKIP 计数会偏小。
+        // 改动后必须与 verifyOtherViewers() 里每个 want() 的声明值逐一对应：
+        // 增删 V 组断言或调整 want() 的第二参数时，这里要同步改。
+        g_skipped += 27;
+        note(QStringLiteral("[SKIP] whole V group skipped by FW_SKIP_VIEWER_SMOKE (27 assertions)"));
     }
 
     // ---------- Z: 格式识别（后缀不可靠时的兜底） ----------

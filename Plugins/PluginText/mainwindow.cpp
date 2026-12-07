@@ -279,20 +279,18 @@ void MainWindow::showText(char *szBuf, qint64 nFileLen)
     }
     QByteArray array(szBuf, static_cast<qsizetype>(nFileLen));
 
-    // P2-2：文本可能按 1 MiB 读窗口分块送入。长度正好是窗口整数倍时，末尾的
-    // 残序列更可能是"窗口边界"（需与下一个窗口续接）而不是文件损坏；
-    // 两种情况都只解码有效前缀，这里只区分提示文案。
-    constexpr qint64 kReadWindowBytes = 1024 * 1024;   // 1 MiB
-    const bool bWindowBoundary = (nFileLen >= kReadWindowBytes)
-                                 && (nFileLen % kReadWindowBytes == 0);
+    // 宿主契约是**整块**送入：include/plugininterface.h 的 sendFileData 只有
+    // 「一整块可写内存」一种形态（:154 一次送出 owned 全部），主程序
+    // kLargeFileThreshold=128MB 只决定走路径通道还是内存通道，不会分块。
+    // 所以末尾的残序列一定是**文件本身**的问题，不存在「需与后续数据续接」。
+    // 原先按「长度恰为 1 MiB 整数倍」猜窗口边界的文案是误导 —— 文件大小恰为
+    // 1 MiB 整数倍时会提示等后续数据，而后续数据根本不会来。
     bool bTruncatedTail = false;
     const QString text = decodeText(array, &bTruncatedTail);
     if (bTruncatedTail)
     {
         statusBar()->showMessage(
-            bWindowBoundary
-                ? tr("文本在 1 MiB 读窗口末尾被截断，已解码有效前缀；不完整的尾序列需与后续数据续接。")
-                : tr("文件末尾的 UTF-8 多字节序列不完整，已解码有效前缀（末尾可能有字符被截断）。"),
+            tr("文件末尾的 UTF-8 多字节序列不完整，已解码有效前缀（末尾可能有字符被截断）。"),
             8000);
     }
 
