@@ -45,6 +45,7 @@ bool ZipReader::open(const QByteArray &data)
     m_budget.totalBytes = 0;
     m_budget.extractions = 0;
     m_budget.exhausted = false;
+    m_lastBudgetHit = false;
 
     if (data.size() < 22)
     {
@@ -203,6 +204,7 @@ bool ZipReader::chargeBudget(qint64 bytes, const QString &sName) const
         m_lastError = QStringLiteral("单条目解压超过上限（%1 B）：%2")
                           .arg(m_budget.maxEntryBytes).arg(sName);
         m_budget.exhausted = true;
+        m_lastBudgetHit = true;
         return false;
     }
     if (m_budget.totalBytes + bytes > m_budget.maxTotalBytes)
@@ -210,12 +212,14 @@ bool ZipReader::chargeBudget(qint64 bytes, const QString &sName) const
         m_lastError = QStringLiteral("全文档累计解压超过上限（%1 B）")
                           .arg(m_budget.maxTotalBytes);
         m_budget.exhausted = true;
+        m_lastBudgetHit = true;
         return false;
     }
     if (m_budget.extractions >= m_budget.maxExtractions)
     {
         m_lastError = QStringLiteral("解压次数超过上限（%1）").arg(m_budget.maxExtractions);
         m_budget.exhausted = true;
+        m_lastBudgetHit = true;
         return false;
     }
     m_budget.totalBytes += bytes;
@@ -225,6 +229,12 @@ bool ZipReader::chargeBudget(qint64 bytes, const QString &sName) const
 
 QByteArray ZipReader::entry(const QString &name) const
 {
+    // 每次调用都复位「本次」诊断状态：lastError() 与 lastCallHitBudget() 只描述这一次
+    // entry()。粘滞的 budget().exhausted 只能回答「本次会话是否超限过」，回答不了原因；
+    // 拿它归因会把后续「条目不存在 / CRC 不匹配」误报成「预算用尽」。
+    m_lastError.clear();
+    m_lastBudgetHit = false;
+
     const QString n = normalize(name);
     for (const Entry &e : m_entries)
     {
@@ -269,6 +279,8 @@ QByteArray ZipReader::entry(const QString &name) const
                                   .arg(n);
                 return QByteArray();
             }
+            // 合法存在的 0 字节条目也给出原因，避免调用方把「空条目」与「解压失败」混为一谈。
+            m_lastError = QStringLiteral("条目为空（0 字节）：%1").arg(n);
             return QByteArray();
         }
 

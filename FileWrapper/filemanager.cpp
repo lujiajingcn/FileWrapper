@@ -2729,8 +2729,18 @@ bool FileManager::verifyArchive(QString *psReport)
         return false;
     }
 
+    // 界面上的条目 = 归档内已保存条目（m_meta.entries）+ 新增未保存条目（m_setPendingFiles）。
+    // 只统计/遍历 m_meta.entries 会让报告里的「N 个文件」比界面少，新增文件既不校验
+    // 也不出现在报告里，用户会误以为校验覆盖了全部内容。
+    int nPending = 0;
     qint64 totalBytes = 0;
     for (const FwArc::Entry &e : m_meta.entries) totalBytes += qint64(e.size);
+    for (const FILEINFO &fi : m_vtFileInfos)
+    {
+        if (!m_setPendingFiles.contains(fi.sFilePath)) continue;
+        ++nPending;
+        totalBytes += fi.nFileLen;
+    }
     qint64 copiedTotal = 0;
     QByteArray buf;
     buf.resize(int(kCopyChunk));
@@ -2788,10 +2798,37 @@ bool FileManager::verifyArchive(QString *psReport)
     }
     f.close();
 
+    // 新增未保存的条目不在归档里，没有 contentPos / contentCrc 可比：只能核对源文件是否
+    // 还在、大小是否未变。源文件缺失或已变化会让保存直接失败，必须报出来而不是跳过。
+    for (const FILEINFO &fi : m_vtFileInfos)
+    {
+        if (m_bCancelRequested) break;
+        if (!m_setPendingFiles.contains(fi.sFilePath)) continue;
+        const QFileInfo src(fi.sFilePath);
+        if (!src.exists() || !src.isFile() || quint64(src.size()) != quint64(fi.nFileLen))
+        {
+            ++nBad;
+            badList << tr("新增未保存（源文件缺失或大小已变化）：%1").arg(fi.sFilePath);
+        }
+        copiedTotal += fi.nFileLen;   // 只推进进度，不读内容
+        emit progressChanged(copiedTotal, totalBytes,
+                             tr("正在检查新增文件: %1").arg(fi.sFileName));
+        if (verifyPump.elapsed() >= kProgressPumpIntervalMs)
+        {
+            verifyPump.restart();
+            QApplication::processEvents();
+        }
+    }
+
+    const int nTotal = m_meta.entries.size() + nPending;
     QString report;
     if (m_bCancelRequested) report = tr("校验已取消");
-    else if (nBad == 0)
+    else if (nBad == 0 && nPending == 0)
         report = tr("校验通过：%1 个文件的内容 CRC32 全部匹配。").arg(m_meta.entries.size());
+    else if (nBad == 0)
+        report = tr("校验通过：%1 个已保存条目的内容 CRC32 全部匹配。\n\n"
+                    "另有 %2 个新增文件尚未保存（源文件存在且大小未变），保存后才会写入归档。")
+                     .arg(m_meta.entries.size()).arg(nPending);
     else
     {
         // 路径较长：逐条独立成行；条数过多时只列前 kMaxBadListed 条并注明剩余数量，
@@ -2800,9 +2837,9 @@ bool FileManager::verifyArchive(QString *psReport)
         QString sDetail = badList.mid(0, kMaxBadListed).join(QStringLiteral("\n"));
         if (nBad > kMaxBadListed)
             sDetail += tr("\n…（其余 %1 条未列出）").arg(nBad - kMaxBadListed);
-        report = tr("校验失败：%1 / %2 个条目的内容校验未通过（CRC32 不匹配或读取失败）。\n\n"
+        report = tr("校验失败：%1 / %2 个条目的内容校验未通过（CRC32 不匹配、读取失败或新增源文件已变化）。\n\n"
                     "损坏条目：\n%3")
-                     .arg(nBad).arg(m_meta.entries.size()).arg(sDetail);
+                     .arg(nBad).arg(nTotal).arg(sDetail);
     }
     if (psReport) *psReport = report;
     if (nBad) setError(report);

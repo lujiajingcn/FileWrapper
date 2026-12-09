@@ -1575,13 +1575,16 @@ QString WordDocument::imageTag(const QDomElement &container, double scale)
     if (url.isEmpty())
     {
         const QByteArray bytes = m_zip.entry(part);
+        // 归因必须读「这一次」entry() 的结果：budget().exhausted 是粘滞标志，文档里任何
+        // 一次超限后永久为 true，后续「条目不存在 / CRC 不匹配」会被误报成预算用尽。
+        const bool bHitBudget = m_zip.lastCallHitBudget();
         if (bytes.isEmpty() || bytes.size() > kMaxImageBytes)
         {
             m_failedImages.insert(part);
             // 以前这里静默返回：图片整块消失，状态栏也不提示「N 张图片未显示」。
             noteSkippedImage(bytes.isEmpty()
-                             ? (m_zip.budget().exhausted ? QStringLiteral("图片解压预算用尽")
-                                                         : QStringLiteral("图片无法解压"))
+                             ? (bHitBudget ? QStringLiteral("图片解压预算用尽")
+                                           : QStringLiteral("图片无法解压"))
                              : QStringLiteral("图片体积超过上限"));
             return QString();
         }
@@ -2428,21 +2431,26 @@ QString WordDocument::odtImageTag(const QDomElement &frame, double scale)
         url = m_targetToUrl.value(key);
     }
     QByteArray bytes;
+    // 两次尝试（href 与 Pictures/href）里只要有一次因预算被拒，就按预算归因；
+    // 粘滞的 budget().exhausted 不能用来判断原因（见 imageTag() 同一说明）。
+    bool bHitBudget = false;
     if (url.isEmpty())
     {
         bytes = m_zip.entry(href);
+        bHitBudget = m_zip.lastCallHitBudget();
         if (bytes.isEmpty())
         {
             key = QStringLiteral("Pictures/") + href;
             bytes = m_zip.entry(key);
+            bHitBudget = bHitBudget || m_zip.lastCallHitBudget();
         }
         if (bytes.isEmpty() || bytes.size() > kMaxImageBytes)
         {
             m_failedImages.insert(key);
             // 与 docx 路径一致：丢图必须计入 m_nSkippedImages，否则界面不提示。
             noteSkippedImage(bytes.isEmpty()
-                             ? (m_zip.budget().exhausted ? QStringLiteral("图片解压预算用尽")
-                                                         : QStringLiteral("图片无法解压"))
+                             ? (bHitBudget ? QStringLiteral("图片解压预算用尽")
+                                           : QStringLiteral("图片无法解压"))
                              : QStringLiteral("图片体积超过上限"));
             return QString();
         }

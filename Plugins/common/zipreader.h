@@ -59,8 +59,13 @@ public:
     bool        contains(const QString &name) const;   // 归一化后不区分大小写匹配
     QByteArray  entry(const QString &name) const;       // 归一化匹配并解压
 
-    // 最近一次失败的原因（诊断用；成功时为空）
+    // 最近一次失败的原因（诊断用；每次 entry() 开头复位，只描述这一次调用）
     QString lastError() const { return m_lastError; }
+    // 最近一次 entry() 是否因预算上限被拒（每次 entry() 开头复位）。
+    // budget().exhausted 是粘滞标志：本次 open() 之后任何一次超限都会让它永久为 true，
+    // 只能回答「本次会话是否超限过」，回答不了「这一次为什么失败」。
+    // 归因必须用本标志，否则后续「条目不存在 / CRC 不匹配」会被误报成预算用尽。
+    bool lastCallHitBudget() const { return m_lastBudgetHit; }
     // 预算可读/可调整：解析器可在打开前收紧上限
     ParseBudget &budget() { return m_budget; }
     const ParseBudget &budget() const { return m_budget; }
@@ -75,6 +80,7 @@ private:
     bool         m_ok = false;
     mutable ParseBudget m_budget;
     mutable QString      m_lastError;
+    mutable bool         m_lastBudgetHit = false;   // 最近一次 entry() 是否因预算被拒
 };
 
 #endif // ZIPREADER_H
