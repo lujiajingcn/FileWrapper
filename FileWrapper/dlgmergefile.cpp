@@ -709,6 +709,16 @@ void DlgMergeFile::on_btnOk_clicked()
     const QString sFinal = QDir::cleanPath(QFileInfo(sOutput).absoluteFilePath());
     ui->leMergedFilePath->setText(sFinal);
 
+    // 补 .fwda 后缀 / 绝对化之后必须再校验一次：上面的 outputPathProblem() 跑在改名之前，
+    // 「backup」追加后缀后就是「backup.fwda」—— 正好可能是某个待合并的输入文件。
+    // 合并会先清空输出文件再读输入，漏掉这次复检就会把源归档清零。
+    const QString sProblemFinal = outputPathProblem(sFinal);
+    if (!sProblemFinal.isEmpty())
+    {
+        QMessageBox::warning(this, tr("提示"), sProblemFinal);
+        return;
+    }
+
     if (QFileInfo::exists(sFinal))
     {
         if (QMessageBox::question(this, tr("提示"),

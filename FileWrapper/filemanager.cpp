@@ -318,10 +318,9 @@ static QString absoluteOriginalPath(const QString &sDisplayPath, QString *psErr 
     }
 
     // 扁平模式：E:/x 会存成 E/x（无冒号）。仅单个字母首段才还原，避免误伤普通相对目录。
-    const QChar chDrive = segs.isEmpty() ? QChar() : segs.first().at(0);
-    const bool bAsciiDrive = segs.size() >= 2 && segs.first().size() == 1
-        && ((chDrive >= QLatin1Char('A') && chDrive <= QLatin1Char('Z'))
-            || (chDrive >= QLatin1Char('a') && chDrive <= QLatin1Char('z')));
+    // 判定与界面危险提示（FwArc::isAbsoluteOrDriveRelative）共用同一份规则，
+    // 否则统计口径与写盘口径不一致，提示会漏报这类最危险的路径。
+    const bool bAsciiDrive = FwArc::hasDriveLetterFirstSegment(p);
     if (bAsciiDrive)
     {
         QStringList rest = segs;
@@ -995,6 +994,17 @@ bool FileManager::deleteFile(const QString &sFilePath)
     m_mapFileInfos.remove(sFilePath);
     m_setPendingFiles.remove(sFilePath);
     m_mapContentCrc.remove(sFilePath);   // 删除后重加同路径文件不能再用旧 CRC
+    // 与 setEntryTags 同一约定：m_vtFileInfos / m_mapFileInfos / m_meta.entries 三处必须同步。
+    // 不同步的话，删除后不保存直接点「校验」，verifyArchive 仍遍历 m_meta.entries，
+    // 报告的「校验通过：N 个文件」会比界面多，还会去校验已删除的条目。
+    for (int i = 0; i < m_meta.entries.size(); ++i)
+    {
+        if (m_meta.entries.at(i).displayPath == sFilePath)
+        {
+            m_meta.entries.remove(i);
+            break;
+        }
+    }
     m_bDirty = true;
     return true;
 }

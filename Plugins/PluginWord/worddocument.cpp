@@ -734,6 +734,12 @@ bool WordDocument::open(const QByteArray &data, QString *error)
             "可能原因：文件已损坏、下载不完整，或其实是别的格式（如 .doc / .rtf）。"));
     }
 
+    // 图片多的文档会超过默认解压次数预算（zipreader.h：2048 次 / 256 MB），超出后
+    // entry() 直接返回空 —— 图片整块消失且没有任何提示。按实际条目数放宽次数预算，
+    // 与 PluginBook 的做法一致；累计解压字节仍由 maxTotalBytes 兜底。
+    if (m_zip.budget().maxExtractions < m_zip.entryCount() + 16)
+        m_zip.budget().maxExtractions = m_zip.entryCount() + 16;
+
     // ODT（OpenDocument Text）同样是 ZIP 容器：用 mimetype 条目区分（OOXML 没有这个条目）。
     if (m_zip.entry(QStringLiteral("mimetype")).contains("opendocument.text"))
         return loadOdt(data, error);
@@ -1565,7 +1571,16 @@ QString WordDocument::imageTag(const QDomElement &container, double scale)
     if (url.isEmpty())
     {
         const QByteArray bytes = m_zip.entry(part);
-        if (bytes.isEmpty() || bytes.size() > kMaxImageBytes) { m_failedImages.insert(part); return QString(); }
+        if (bytes.isEmpty() || bytes.size() > kMaxImageBytes)
+        {
+            m_failedImages.insert(part);
+            // 以前这里静默返回：图片整块消失，状态栏也不提示「N 张图片未显示」。
+            noteSkippedImage(bytes.isEmpty()
+                             ? (m_zip.budget().exhausted ? QStringLiteral("图片解压预算用尽")
+                                                         : QStringLiteral("图片无法解压"))
+                             : QStringLiteral("图片体积超过上限"));
+            return QString();
+        }
 
         // ---- P1-14：解码前先做尺寸/内存预检 ----
         QSize size;
@@ -1597,7 +1612,12 @@ QString WordDocument::imageTag(const QDomElement &container, double scale)
         }
 
         const QImage img = QImage::fromData(bytes);
-        if (img.isNull()) { m_failedImages.insert(part); return QString(); }      // WMF/EMF 等 Qt 不支持的格式
+        if (img.isNull())
+        {
+            m_failedImages.insert(part);      // WMF/EMF 等 Qt 不支持的格式
+            noteSkippedImage(QStringLiteral("图片格式不受支持（如 WMF/EMF）"));
+            return QString();
+        }
 
         // 整个文档的累计解码预算（P-14）：超出预算的图片不再缓存，
         // 避免多张接近单图上限的图片叠加占用数 GB 内存；QImage 随作用域释放。
@@ -1917,6 +1937,10 @@ bool WordDocument::loadOdt(const QByteArray &data, QString *error)
 
     if (!m_zip.open(data))
         return fail(QStringLiteral("无法解析该 ODT 文件：ZIP 容器读取失败（文件可能已损坏）。"));
+
+    // 同 docx 路径：按实际条目数放宽解压次数预算，避免图片多时静默丢图。
+    if (m_zip.budget().maxExtractions < m_zip.entryCount() + 16)
+        m_zip.budget().maxExtractions = m_zip.entryCount() + 16;
 
     if (!loadXmlPart(QStringLiteral("content.xml"), &m_odtContent))
         return fail(QStringLiteral("无法解析该 ODT 文件：缺少 content.xml。"));
@@ -2411,6 +2435,11 @@ QString WordDocument::odtImageTag(const QDomElement &frame, double scale)
         if (bytes.isEmpty() || bytes.size() > kMaxImageBytes)
         {
             m_failedImages.insert(key);
+            // 与 docx 路径一致：丢图必须计入 m_nSkippedImages，否则界面不提示。
+            noteSkippedImage(bytes.isEmpty()
+                             ? (m_zip.budget().exhausted ? QStringLiteral("图片解压预算用尽")
+                                                         : QStringLiteral("图片无法解压"))
+                             : QStringLiteral("图片体积超过上限"));
             return QString();
         }
     }
@@ -2444,7 +2473,12 @@ QString WordDocument::odtImageTag(const QDomElement &frame, double scale)
         }
 
         const QImage im = QImage::fromData(bytes);
-        if (im.isNull()) { m_failedImages.insert(key); return QString(); }      // SVG/WMF 等 Qt 不能直接解码的格式
+        if (im.isNull())
+        {
+            m_failedImages.insert(key);      // SVG/WMF 等 Qt 不能直接解码的格式
+            noteSkippedImage(QStringLiteral("图片格式不受支持（如 SVG/WMF）"));
+            return QString();
+        }
 
         // 与 docx 共用同一份累计解码预算（P-14）：超预算的图片忽略，不缓存
         const qint64 decoded = decodedImageBytes(im);

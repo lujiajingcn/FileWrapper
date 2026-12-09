@@ -217,6 +217,24 @@ inline bool isAbsolutePath(const QString &p)
     return false;
 }
 
+// 扁平模式把 E:/x 存成 E/x（无冒号），「按原路径」写盘时会还原成盘符绝对路径。
+// 判定必须与 filemanager.cpp 的 absoluteOriginalPath() 完全一致，两处共用这一份规则。
+inline bool hasDriveLetterFirstSegment(const QString &p)
+{
+    const QStringList segs = normalizePath(p).split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    if (segs.size() < 2 || segs.first().size() != 1) return false;
+    const QChar ch = segs.first().at(0);
+    return (ch >= QLatin1Char('A') && ch <= QLatin1Char('Z'))
+            || (ch >= QLatin1Char('a') && ch <= QLatin1Char('z'));
+}
+
+// 「写盘时会不会落到绝对路径」：界面危险提示与写盘口径必须用同一个判定，
+// 只用 isAbsolutePath() 会把 E/x 这类最危险的条目统计成「非绝对路径」。
+inline bool isAbsoluteOrDriveRelative(const QString &p)
+{
+    return isAbsolutePath(p) || hasDriveLetterFirstSegment(p);
+}
+
 // 严格 UTF-8 合法性校验（P2-2）
 //
 // 只做「字节序列是否合法 UTF-8」的判断，不做替换。必须完整拒绝：

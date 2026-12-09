@@ -3569,7 +3569,10 @@ void MainWindow::on_actionSplitFile_triggered()
             qint64 nTotal = 0;
             for (const FwArc::Entry &e : meta.entries)
             {
-                if (FwArc::isAbsolutePath(e.displayPath)) ++nAbs;
+                // 口径必须与写盘一致：扁平模式把 E:/x 存成 E/x（无冒号），写盘时
+                // absoluteOriginalPath() 会还原成盘符绝对路径；只按 isAbsolutePath() 统计
+                // 会把这类最危险的条目报成「非绝对路径」，危险提示形同虚设。
+                if (FwArc::isAbsoluteOrDriveRelative(e.displayPath)) ++nAbs;
                 nTotal += qint64(e.size);
             }
             const QString sWarn = QStringLiteral(
