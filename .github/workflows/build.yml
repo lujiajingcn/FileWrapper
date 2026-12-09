@@ -104,8 +104,9 @@ jobs:
           qmake ../../tests/plugin_tests.pro "CONFIG+=release"
           make -j"$(nproc)"
           # 复制插件到测试程序同级 plugins/（PluginManager 只扫 exe 同级目录）
-          # Unix 的 qmake 不生成 release/ 子目录（debug_and_release 只在 g++-win32.conf 里），
-          # 测试程序直接落在构建根，所以这里是 ./plugin_tests 与 ./plugins。
+          # Unix 的 qmake 不给**测试程序**生成 release/ 子目录（debug_and_release 只在
+          # g++-win32.conf 里），所以它落在构建根：./plugin_tests，插件拷到同级的 ./plugins。
+          # 插件目录自己仍带 release/ —— 那是 plugin_common.pri 里硬编码的 DESTDIR。
           mkdir -p plugins
           cp -a ../ci/FileWrapper/release/plugins/. plugins/
           export QT_QPA_PLATFORM=offscreen
@@ -113,9 +114,14 @@ jobs:
           # 不能用 `|| true` 吞掉 —— RESULT: 行无论多少 FAIL 都会写出，只 grep 它
           # 「存在」会让测试全红也照样绿灯（质量门禁直接失效）。
           set +e
+          # argv[2] 必须是 CI 构建出的插件目录，不能是同级的 ./plugins：
+          #   * W6 扫 argv[2] 下所有 *.json 要求 apiVersion==7，而测试自己会往 exe 同级
+          #     plugins/ 写一个 ZZBroken.json（apiVersion=2）→ 传 ./plugins 必失败；
+          #   * D8 要求 argv[2] 的父目录有 plugin-deploy-manifest.txt，清单由 deploy.pri
+          #     写到 build/ci/FileWrapper/release → 只有传这个目录才找得到。
           ./plugin_tests \
             ../../tests/fixtures \
-            ./plugins \
+            ../ci/FileWrapper/release/plugins \
             ./plugin_tests.log \
             --integrate
           tests_exit=$?

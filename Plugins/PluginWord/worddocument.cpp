@@ -668,6 +668,9 @@ void WordDocument::reset()
     m_truncatedReason.clear();
     m_nVisitedNodes = 0;
     m_nHtmlChars = 0;
+    // 与 m_failedImages 同步归零：换文档才重新统计跳过图片数，缩放重渲染不再清零。
+    m_nSkippedImages = 0;
+    m_skippedImageReason.clear();
     m_rtf.reset();
     m_isRtf = false;
     m_isOdt = false;
@@ -1169,8 +1172,9 @@ WordDocument::RenderResult WordDocument::render(double fontScale)
     m_truncatedReason.clear();
     m_nVisitedNodes = 0;
     m_nHtmlChars = 0;
-    m_nSkippedImages = 0;
-    m_skippedImageReason.clear();
+    // 跳过图片的张数**不能**在这里归零：负缓存 m_failedImages 跨 render 保留，
+    // 重渲染（缩放）时失败图片会在 imageTag() 里提前返回、不再调 noteSkippedImage()，
+    // 这里清零会让「N 张图片未显示」的提示在缩放一次后消失。改由 reset() 归零。
     // 缓存跨 render 保留，预算也必须累计；只有 reset() 清空缓存时才归零。
 
     // RTF 走自己的轻量解析器：直接产出 HTML，不需要 ZipReader / 样式表
